@@ -639,7 +639,8 @@ class PreviousService(unittest.TestCase):
         tag = lambda current: (self.tool.previous_release(releases, current) or {}).get('tag_name')
         self.assertEqual(tag('3.3.0'), 'v3.3.0-rc.1')
         self.assertEqual(tag('3.3.0-rc.2'), 'v3.3.0-rc.1')
-        self.assertEqual(tag('3.3.0-rc.1'), 'v3.3.0-beta.2')
+        # Never a beta, which may be deleted during the download.
+        self.assertEqual(tag('3.3.0-rc.1'), 'v3.2.1')
         # A run again for a release already out takes the one before it.
         self.assertEqual(tag('3.2.1'), 'v3.2.0')
         self.assertEqual(tag('2.6.10'), 'v2.6.9')
@@ -895,9 +896,11 @@ class Signing(unittest.TestCase):
         self.assertIn('type: boolean\n        default: false\n', check)
         self.assertNotIn('gh release', check)
         self.assertNotIn('contents: write', check)
-        # Everything that can refuse comes before the login, and right before it the look at Nightjar's runs.
+        # Everything that can refuse comes before the login, and right before it the looks at Nightjar's runs and at failed logins.
         order = ['signed_files.py before-signing @asked\n', 'is released already',
-                 'run: python rust/release/signed_files.py others\n      - name: Log in to SimplySign\n']
+                 'run: python rust/release/signed_files.py others\n      # A beta',
+                 "run: python client/scripts/signing_logins.py @(if ($env:KEEP -ne 'true') { '--run', $env:GITHUB_RUN_ID })\n"
+                 '      - name: Log in to SimplySign\n']
         self.assertEqual(sorted(order, key=check.index), order)
         self.assertIn("if ($env:KEEP -eq 'true') { '--keep' }", check)
         self.assertIn('concurrency:\n  group: signing-check\n  cancel-in-progress: false\n  queue: max\n', check)
@@ -926,7 +929,9 @@ class Signing(unittest.TestCase):
         # The same from Nightjar's side: its own logins wait in line, none pushes another out, and Rubylight's stops them.
         signing = re.search(r'(?ms)^  sign-windows:\n(.*?)(?=^  \S)', nightjar)[1]
         self.assertIn('    concurrency:\n      group: simplysign-login\n      cancel-in-progress: false\n      queue: max\n', signing)
-        self.assertRegex(signing, r"signing-check\.yml/runs(?s:.*)if \(\$LASTEXITCODE\) \{ throw(?s:.*)if \(\$busy\) \{ throw .*\n      - name: Log in to SimplySign\n")
+        self.assertRegex(signing, r"signing-check\.yml/runs(?s:.*)if \(\$LASTEXITCODE\) \{ throw(?s:.*)if \(\$busy\) \{ throw .*\n"
+                                  r"      - name: No failed login that nobody cleared\n        if: \$\{\{ env.SIGN == 'true' \}\}\n        env:\n"
+                                  r"          GH_TOKEN: .*\n        run: python scripts/signing_logins.py\n      - name: Log in to SimplySign\n")
         for text in (login, self.workflow, check, nightjar):
             self.assertNotRegex(text, r'\$?Attempts\b')
         # Both call it without a parameter: another time server or another installer is for the tests only.

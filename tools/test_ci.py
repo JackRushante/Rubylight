@@ -328,7 +328,7 @@ chmod +x "$2"/configure"""
         # main's own package is always built here: a branch's is for validation only.
         self.assertNotIn('gate', jobs['windows']['needs'])
         checks = jobs['checks']
-        self.assertEqual(checks['if'], '${{ !cancelled() && !needs.tag.outputs.run && !inputs.notes }}')
+        self.assertEqual(checks['if'], '${{ !cancelled() && !needs.tag.outputs.run && !inputs.notes && !inputs.beta }}')
         for job in ('test', 'lint', 'web-lint', 'linux'):
             self.assertNotIn('continue-on-error', jobs[job])
 
@@ -2594,6 +2594,64 @@ class NightjarAutomationScripts(unittest.TestCase):
             self.assertNotIn('labels/needs%20info', fixed)
             self.assertEqual((ci.ROOT / '.github/scripts/issue-version-check.mjs').read_bytes(),
                              (ci.ROOT / 'client/.github/scripts/issue-version-check.mjs').read_bytes())
+
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('jq'), 'runs the step with bash and jq')
+    def test_a_newer_rc_cancels_no_run_that_is_logging_in(self):
+        rc_wf = yaml.safe_load((ci.ROOT / 'client/.github/workflows/rc.yml').read_text(encoding='utf-8'))
+        step = rc_wf['jobs']['rc']['steps'][-1]['run']
+        cancel = step[:step.index('gh api "repos/$GITHUB_REPOSITORY/git/refs"')]
+
+        def job(status, login):
+            return {'jobs': [{'status': 'completed', 'steps': []}, {'status': status, 'steps': [{'name': 'Log in to SimplySign', 'status': login}]}]}
+        runs = {1: job('queued', 'pending'), 2: job('in_progress', 'pending'), 3: job('in_progress', 'in_progress'),
+                4: job('in_progress', 'completed'), 5: job('completed', 'completed'), 6: {'jobs': [{'status': 'queued'}]}}
+        with tempfile.TemporaryDirectory() as td:
+            for number, jobs in runs.items():
+                (pathlib.Path(td) / f'{number}.json').write_text(json.dumps(jobs), encoding='utf-8')
+            # Run 7 can't be read, so it isn't cancelled either.
+            stub = """gh() {
+              case "$1 $2" in
+                "run list") printf '%s\\n' 1 2 3 4 5 6 7 ;;
+                "run cancel") echo "$3" >> cancelled ;;
+                *) run=${2#*runs/}; jq -r "$4" "${run%%/*}.json" ;;
+              esac
+            }
+            """
+            subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', stub + cancel], cwd=td, check=True, capture_output=True, timeout=20,
+                           env=dict(os.environ, GITHUB_REPOSITORY='o/r'))
+            self.assertEqual((pathlib.Path(td) / 'cancelled').read_text().split(), ['1', '4', '5', '6'])
+
+    def test_rc_notes_start_at_the_nearest_release_also_a_daily_beta(self):
+        # A beta deletes the candidates it contains, and lists their changes itself.
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td)
+            _git(repo, 'init', '-q', '-b', 'main')
+            commit = lambda text: (_git(repo, 'commit', '-q', '--allow-empty', '-m', text), _git(repo, 'rev-parse', 'HEAD'))[1]
+            commit('Zero')
+            _git(repo, 'tag', 'v9.8.0')
+            commit('First')
+            _git(repo, 'tag', 'v9.8.1-rc.1')
+            second = commit('Second')
+            _git(repo, 'checkout', '-q', '--detach')
+            commit('Rubylight 9.8.1-beta.1: only the version')
+            _git(repo, 'tag', 'v9.8.1-beta.1')
+            _git(repo, 'checkout', '-q', 'main')
+            head = commit('Third')
+            stub = repo / 'api.cjs'
+            stub.write_text('globalThis.fetch = async () => ({ok: true, json: () => JSON.parse(process.env.FAKE)});', encoding='utf-8')
+
+            def notes(sha, tag, *tags):
+                releases = [{'tag_name': name, 'draft': name in drafts, 'prerelease': '-' in name, 'created_at': '2026-11-01T00:00:00Z'} for name in tags]
+                subprocess.run(['node', '--require', str(stub), str(ci.ROOT / '.github/scripts/rc.mjs'), 'notes', tag, sha, 'out.md'], cwd=repo,
+                               env=dict(os.environ, FAKE=json.dumps(releases), GITHUB_REPOSITORY='o/r', GITHUB_TOKEN='t', GITHUB_OUTPUT=''),
+                               check=True, capture_output=True, timeout=20)
+                return re.findall(r'(?m)^(?:## Changes since (.*)|- (\w+) \()', (repo / 'out.md').read_text(encoding='utf-8'))
+            drafts = ()
+            self.assertEqual(notes(head, 'v9.8.1-rc.3', 'v9.8.1-beta.1', 'v9.8.0', 'v9.8.1-rc.1'), [('v9.8.1-beta.1', ''), ('', 'Third')])
+            self.assertEqual(notes(second, 'v9.8.1-rc.2', 'v9.8.0', 'v9.8.1-rc.1'), [('v9.8.1-rc.1', ''), ('', 'Second')])
+            drafts = ('v9.8.1-beta.1',)
+            self.assertEqual(notes(head, 'v9.8.1-rc.3', 'v9.8.1-beta.1', 'v9.8.0'),
+                             [('v9.8.0', ''), ('', 'Third'), ('', 'Second'), ('', 'First')])
 
     def test_rc_prune_removes_superseded_failed_draft_and_keeps_full_release(self):
         requests = []
