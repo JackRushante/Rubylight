@@ -37,18 +37,10 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           rustup component add clippy
-          python3 -m unittest discover -s packaging/macos
-          python3 tools/dev.py cargo --target-dir target -- test --locked -p rubylight-mac-io -p rubylight-mac-display -p rubylight-mac-graphics
-          python3 tools/dev.py cargo --target-dir target -- clippy --locked -p rubylight-mac-io -p rubylight-mac-display -p rubylight-mac-graphics --all-targets -- -D warnings
-          python3 tools/dev.py cargo --target-dir target -- test --locked -p butterpollo-stream --lib updater::platform
-          cd rust/web
-          npm ci
-          node --test MacHost.test.mjs
-          npm run build
+          python3 packaging/macos/release.py check
       - name: Build Apple silicon host
         run: |
-          bash packaging/macos/opus.sh "$RUNNER_TEMP/opus"
-          python3 tools/dev.py cargo --target-dir target -- build --locked --release -p butterpollo --bin butterpollo
+          python3 packaging/macos/release.py build --prefix "$RUNNER_TEMP/opus"
           echo "VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')" >> "$GITHUB_ENV"
       - name: Package test build
         if: ${{ !inputs.release }}
@@ -64,12 +56,15 @@ jobs:
           MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
         run: |
           test "$GITHUB_REF" = refs/heads/main
-          bash packaging/macos/sign.sh --binary target/release/butterpollo --version "$VERSION" --prefix "$RUNNER_TEMP/opus"
+          python3 packaging/macos/release.py sign --prefix "$RUNNER_TEMP/opus"
       - name: Verify the final image
         run: |
           cd dist
           shasum -a 256 -c *.sha256
           hdiutil verify *.dmg
+      - name: Verify the release certificate and contents
+        if: inputs.release
+        run: python3 packaging/macos/release.py verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rubylight-macos-${{ inputs.release && 'signed' || 'test' }}-${{ github.sha }}
