@@ -359,15 +359,15 @@ class Beta(Case):
             return code, said + err, {path.name: path.read_bytes() for path in out.iterdir()} if out.exists() else {}
 
     def test_its_run_names_the_build_to_sign_and_only_once(self):
-        ask = ('before-signing', '--keep', '--beta', str(BETA))
+        ask = ('before-signing', '--keep', '--beta', str(BETA), '--commit', COMMIT)
         self.assertEqual(self.github.call(*ask)[:2], (0, f'{BETA}\n'))
-        self.refused('no commit', *ask, '--commit', COMMIT)
-        self.refused('no commit', 'before-signing', '--beta', str(BETA))
+        self.refused("needs the commit its tag points at", *ask[:-2])
+        self.refused("needs the commit its tag points at", 'before-signing', *ask[2:])
         self.github.keep(SIGNED, package(BETA_VERSION), BETA)
-        self.refused(f'signed files of the beta {BETA} are kept already', *ask)
+        self.refused(f'signed files of {COMMIT} are kept already', *ask)
 
     def test_only_mains_own_daily_beta_with_all_its_packages_counts(self):
-        ask = ('before-signing', '--keep', '--beta', str(BETA))
+        ask = ('before-signing', '--keep', '--beta', str(BETA), '--commit', COMMIT)
         for change in ({'branch': 'wip/x'}, {'own': False}, {'event': 'push'}, {'event': 'pull_request'},
                        {'path': '.github/workflows/rust-windows.yml'}):
             with self.subTest(change):

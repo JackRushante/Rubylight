@@ -3,7 +3,7 @@
   python rust/release/beta.py plan --notes <file> [--rehearse]
   python rust/release/beta.py verify <commit>
   python rust/release/beta.py ready <tag> <commit>
-  python rust/release/beta.py quiet
+  python rust/release/beta.py quiet <tag> <commit>
   python rust/release/beta.py start <workflow.yml> [name=value ...]
   python rust/release/beta.py wait <run> [--minutes 120]
   python rust/release/beta.py clean <run of beta.yml> <tag>
@@ -14,9 +14,9 @@ plan     takes main's newest green commit and decides whether there is a beta to
          --rehearse plans one even without changes.
 verify   ends with 0 only for a commit on main, or one on top of main that changes nothing but the version and takes
          its workflows from a newer commit of main.
-ready    ends with 0 only while the beta's tag points at its commit and no full release is as new. Asked before a login is
-         spent on it and before it is published.
-quiet    waits until no run that may log in to the signing account is going. Then it refuses after a failed login that
+ready    ends with 0 only while the beta's tag points at its commit and no full release is as new. Also asked right
+         before the login (signing-check.yml) and before it is published.
+quiet    asks what ready does, for someone may run failed jobs again after `clean`. Then it waits until no run that may log in to the signing account is going. Then it refuses after a failed login that
          nobody cleared (client/scripts/signing_logins.py), and writes go=false if a release began meanwhile.
 start    starts a workflow on main and writes its run. `wait` ends with 0 only if that run ends green.
 clean    deletes the tag, the draft and the kept signed files of a beta that wasn't published.
@@ -50,9 +50,6 @@ NOT_SOURCES = ('rust/**/*.md', 'rust/release/**', 'rust/tests/**', 'client/proto
                'client/protocol/desktop/**', 'client/protocol/desktop-config/**', 'client/protocol/desktop-media/**',
                'client/protocol/desktop-ui/**', 'client/protocol/android/**', 'client/protocol/cli/**', 'client/protocol/ffi/**',
                'client/protocol/vendor/sdl3-src/**', 'client/protocol/vendor/rav1d/**', 'client/protocol/vendor/egui_glow/**')
-# A subject that says itself that nobody notices it in the host.
-QUIET = re.compile(r'(?i)(tests?|lint|ci|docs?|readme|website|nightjar)(\([^)]*\))?:|release (notes?|lines?|page|text)\b')
-MOST = 100
 TAKEN = 'rubylight-signed'  # beta.yml's own copy, once it has taken them.
 ONLY_VERSION = 'Rubylight {}: only the version'
 WORKFLOWS = '.github/workflows'
@@ -144,7 +141,7 @@ def changes(since, commit):
     """What players may notice between two commits, from the commits' subjects."""
     paths = [f':(top,glob){path}' for path in SOURCES] + [f':(top,exclude,glob){path}' for path in NOT_SOURCES]
     subjects = git('log', '--no-merges', '--format=%s', f'{since}..{commit}', '--', *paths).splitlines()
-    return [plain(subject) for subject in dict.fromkeys(subjects) if not QUIET.match(subject)]
+    return [plain(subject) for subject in dict.fromkeys(subjects)]
 
 
 def plain(subject):
@@ -156,14 +153,13 @@ def plain(subject):
 
 
 def notes(tag, commit, previous, full, lines):
-    more = [f'- … and {len(lines) - MOST} more'] if len(lines) > MOST else []
     run = f'{PAGE}/actions/runs/{os.environ["GITHUB_RUN_ID"]}' if 'GITHUB_RUN_ID' in os.environ else f'{PAGE}/actions/workflows/beta.yml'
     return '\n\n'.join([
         f'This is a beta release for experienced players: the newest features and fixes, with a rough edge now and then. To go back to '
         f'the weekly version, turn off **Beta releases**, uninstall Rubylight, keep your settings and install [{full[1:]}]({PAGE}/releases/tag/{full}) '
         'again. Or stay on this one until the next weekly version is offered to you.',
         f'## Changes since {previous[1:]}',
-        '\n'.join([*(f'- {line}' for line in lines[:MOST]), *more]) or '- Nothing in Rubylight itself.',
+        '\n'.join(f'- {line}' for line in lines) or '- Nothing in Rubylight itself.',
         f'[Every change since {previous[1:]}]({PAGE}/compare/{previous}...{tag}) · [How it was built]({run}), from {commit[:10]} on main',
     ]) + '\n'
 
@@ -233,6 +229,8 @@ def plan(file, rehearse):
     lines = [] if contains(previous, commit) else changes(previous, commit)
     if not lines and not rehearse:
         return none(f"the host didn't change since {previous}")
+    if why := signing_logins.refusal():
+        raise Refused(why)
     major, minor, patch, _ = key(full)
     base = f'v{major}.{minor}.{patch + 1}'
     taken = [made['tag'] for made in every] + git('tag', '--list', f'{base}-beta.*').splitlines()
@@ -258,7 +256,8 @@ def ready(tag, commit):
         raise Refused(f'{tag} is not newer than the full release {full}')
 
 
-def quiet(minutes=180):
+def quiet(tag, commit, minutes=180):
+    ready(tag, commit)
     end = time.monotonic() + minutes * 60
     while True:
         try:
@@ -382,10 +381,10 @@ def main(arguments=None):
     command.add_argument('--notes', type=pathlib.Path, required=True)
     command.add_argument('--rehearse', action='store_true')
     commands.add_parser('verify').add_argument('commit')
-    command = commands.add_parser('ready')
-    command.add_argument('tag')
-    command.add_argument('commit')
-    commands.add_parser('quiet')
+    for name in ('ready', 'quiet'):
+        command = commands.add_parser(name)
+        command.add_argument('tag')
+        command.add_argument('commit')
     command = commands.add_parser('start')
     command.add_argument('workflow')
     command.add_argument('values', nargs='*')
@@ -405,7 +404,7 @@ def main(arguments=None):
         elif args.what == 'ready':
             ready(args.tag, args.commit)
         elif args.what == 'quiet':
-            quiet()
+            quiet(args.tag, args.commit)
         elif args.what == 'start':
             start(args.workflow, args.values)
         elif args.what == 'wait':

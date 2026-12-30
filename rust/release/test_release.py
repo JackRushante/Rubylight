@@ -896,11 +896,11 @@ class Signing(unittest.TestCase):
         self.assertIn('type: boolean\n        default: false\n', check)
         self.assertNotIn('gh release', check)
         self.assertNotIn('contents: write', check)
-        # Everything that can refuse comes before the login, and right before it the looks at Nightjar's runs and,
-        # but for the run that clears one, at failed logins.
+        # Everything that can refuse comes before the login, and right before it the looks at Nightjar's runs and at failed logins.
         order = ['signed_files.py before-signing @asked\n', 'is released already',
-                 'run: python rust/release/signed_files.py others\n      # Without keep',
-                 '        if: inputs.keep\n        run: python client/scripts/signing_logins.py\n      - name: Log in to SimplySign\n']
+                 'run: python rust/release/signed_files.py others\n      # A beta',
+                 "run: python client/scripts/signing_logins.py @(if ($env:KEEP -ne 'true') { '--run', $env:GITHUB_RUN_ID })\n"
+                 '      - name: Log in to SimplySign\n']
         self.assertEqual(sorted(order, key=check.index), order)
         self.assertIn("if ($env:KEEP -eq 'true') { '--keep' }", check)
         self.assertIn('concurrency:\n  group: signing-check\n  cancel-in-progress: false\n  queue: max\n', check)

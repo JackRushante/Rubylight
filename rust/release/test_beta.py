@@ -68,14 +68,15 @@ class Repository(unittest.TestCase):
     def tags(self):
         return {line.split('refs/tags/')[1] for line in self.git('ls-remote', '--tags', 'origin').splitlines()}
 
-    def plan(self, every, green, *more, under_way=None):
+    def plan(self, every, green, *more, under_way=None, refusal=None, code=0):
         out = self.work.parent / 'output'
         out.write_text('', encoding='utf-8')
         notes = self.work.parent / 'body.md'
         with (patch.object(beta, 'releases', lambda: every), patch.object(beta, 'green', lambda full: green),
-              patch.object(beta, 'under_way', lambda full: under_way), patch.dict(os.environ, GITHUB_OUTPUT=str(out)),
+              patch.object(beta, 'under_way', lambda full: under_way),
+              patch.object(beta.signing_logins, 'refusal', lambda: refusal), patch.dict(os.environ, GITHUB_OUTPUT=str(out)),
               contextlib.redirect_stdout(io.StringIO()) as said):
-            self.assertEqual(beta.main(['plan', '--notes', str(notes), *more]), 0)
+            self.assertEqual(beta.main(['plan', '--notes', str(notes), *more]), code)
         values = dict(line.split('=', 1) for line in out.read_text(encoding='utf-8').splitlines())
         return values, said.getvalue(), notes.read_text(encoding='utf-8') if notes.exists() else ''
 
@@ -125,10 +126,8 @@ class Plan(Repository):
         self.assertIn('## Changes since 9.8.1-beta.10\n\n- Second change\n', notes)
         self.assertNotIn('First change', notes)
 
-    def test_there_is_none_without_a_change_anybody_notices(self):
+    def test_there_is_none_without_a_change_to_the_host(self):
         same = self.git('rev-parse', f'v{FULL}')
-        self.commit('Tests: a steadier one')
-        self.commit('Nightjar: another page', 'client/protocol/client/src/lib.rs')
         self.commit('A new page', 'docs/new.md')
         self.commit('A new gate', 'rust/release/tool.py')
         self.commit('Notes for the next one', 'rust/notes.md')
@@ -147,6 +146,13 @@ class Plan(Repository):
                 self.assertEqual(values, {'go': 'false'})
                 self.assertIn(why, said)
         self.assertEqual(self.tags(), {f'v{FULL}'})
+
+    def test_nothing_is_built_after_a_failed_login(self):
+        main = self.commit('A change')
+        self.assertEqual(self.plan([release(f'v{FULL}')], main, refusal='a login failed', code=1)[0], {})
+        self.assertEqual(self.tags(), {f'v{FULL}'})
+        # A day without a change stays green.
+        self.assertEqual(self.plan([release(f'v{FULL}')], self.git('rev-parse', f'v{FULL}'), refusal='a login failed')[0], {'go': 'false'})
 
     def test_what_a_stopped_beta_left_goes_but_only_our_own(self):
         main = self.commit('A change')
@@ -260,16 +266,6 @@ class Words(unittest.TestCase):
         for subject, text in (('feat(web)!: the page opens', 'The page opens'), ('release(8.3.0): AV1 on NVIDIA', 'AV1 on NVIDIA'),
                               ('Mac host: a device streams (#12)', 'Mac host: a device streams (#12)'), ('iOS and more', 'iOS and more')):
             self.assertEqual(beta.plain(subject), text)
-        for quiet in ('Tests: one', 'test(host): one', 'ci: faster', 'Release notes: missing', 'Release lines for it', 'Nightjar: a page'):
-            self.assertTrue(beta.QUIET.match(quiet), quiet)
-        for loud in ('Test pictures of a page', 'release(8.3.0): a change', 'Documents open'):
-            self.assertFalse(beta.QUIET.match(loud), loud)
-
-    def test_a_long_list_ends_with_a_link(self):
-        text = beta.notes('v9.8.1-beta.1', 'a' * 40, f'v{FULL}', f'v{FULL}', [f'Change {n}' for n in range(150)])
-        self.assertEqual(text.count('\n- Change '), beta.MOST)
-        self.assertIn(f'- … and {150 - beta.MOST} more\n', text)
-        self.assertIn(f'/compare/v{FULL}...v9.8.1-beta.1)', text)
 
     def test_what_a_newer_release_replaces_goes_and_nothing_else(self):
         every = [release('v9.8.1-beta.2'), release('v9.8.1-beta.1'), release(f'v{FULL}'), release('v9.8.0-beta.9'), release('v9.7.1-beta.1'),
@@ -291,19 +287,23 @@ class Runs(unittest.TestCase):
             code = beta.main(list(arguments))
         return code, out.getvalue() + err.getvalue()
 
-    def quiet(self, busy=0, refusal=None, under_way=None):
+    def quiet(self, busy=0, refusal=None, under_way=None, at='c' * 40):
         answers = [beta.Refused('never two logins at once')] * busy + [None]
         with patch.object(signed_files, 'others', side_effect=answers) as others:
-            code, said = self.call('quiet', signing_logins=type('Logins', (), {'refusal': lambda: refusal}), releases=lambda: [],
-                                   under_way=lambda full: under_way)
-        self.assertEqual(others.call_count, busy + 1)
+            code, said = self.call('quiet', 'v9.8.1-beta.1', 'c' * 40, signing_logins=type('Logins', (), {'refusal': lambda: refusal}),
+                                   releases=lambda: [release(f'v{FULL}')], tagged=lambda tag: [at], under_way=lambda full: under_way)
+        self.assertEqual(others.call_count, busy + 1 if at == 'c' * 40 else 0)
         return code, said
 
     def test_signing_waits_for_the_other_logins(self):
         self.assertEqual(self.quiet(busy=3)[0], 0)
         self.assertTrue(self.quiet()[1].endswith('go=true\n'))
         with patch.object(signed_files, 'others', side_effect=beta.Refused('never two logins at once')):
-            self.assertEqual(self.call('quiet', time=type('Clock', (), {'monotonic': iter([0, 99999]).__next__, 'sleep': None}))[0], 1)
+            code, said = self.call('quiet', 'v9.8.1-beta.1', 'c' * 40, ready=lambda *_: None,
+                                   time=type('Clock', (), {'monotonic': iter([0, 99999]).__next__, 'sleep': None}))
+            self.assertEqual((code, 'never two logins' in said), (1, True))
+        # Failed jobs that were run again after `clean` don't even wait.
+        self.assertEqual(self.quiet(at='d' * 40)[0], 1)
 
     def test_no_login_follows_a_refused_one_and_none_goes_before_a_release(self):
         code, said = self.quiet(refusal='the login there ended with failure')
@@ -313,19 +313,27 @@ class Runs(unittest.TestCase):
         code, said = self.quiet(under_way='9.9.0')
         self.assertEqual((code, said.splitlines()[-1]), (0, 'go=false'))
 
-    def test_every_kept_signing_asks_for_failed_logins_right_before_its_own(self):
+    def test_every_login_asks_right_before_it(self):
+        sign = "${{ env.SIGN == 'true' }}"
         for workflow, job, script, condition in (
-                ('.github/workflows/signing-check.yml', 'sign', 'client/scripts/signing_logins.py', 'inputs.keep'),
-                ('client/.github/workflows/release.yml', 'sign-windows', 'scripts/signing_logins.py', "${{ env.SIGN == 'true' }}")):
+                # Without keep it asks for its own start: it may have waited in line behind the login that failed.
+                ('.github/workflows/signing-check.yml', 'sign',
+                 "client/scripts/signing_logins.py @(if ($env:KEEP -ne 'true') { '--run', $env:GITHUB_RUN_ID })", None),
+                ('client/.github/workflows/release.yml', 'sign-windows', 'scripts/signing_logins.py', sign)):
             made = yaml.safe_load((ROOT / workflow).read_text(encoding='utf-8'))['jobs'][job]
             steps = made['steps']
             at = [step.get('name') for step in steps].index(beta.signing_logins.STEP)
-            before, others = steps[at - 1], steps[at - 2]
-            self.assertEqual((before['run'], before['if']), (f'python {script}', condition), workflow)
-            self.assertRegex(others['name'], 'No (other )?login .*under way')
+            before = steps[at - 1]
+            self.assertEqual((before['run'], before.get('if')), (f'python {script}', condition), workflow)
             self.assertNotIn('continue-on-error', before)
             self.assertIn('GH_TOKEN', {**made.get('env', {}), **before.get('env', {})})
             self.assertEqual(sum(step.get('name') == beta.signing_logins.STEP or 'certum-login' in step.get('run', '') for step in steps), 1)
+            if job == 'sign':
+                # Also a beta that was stopped while its Signing check waited in line.
+                self.assertEqual((steps[at - 2]['run'], steps[at - 2]['if']),
+                                 ('python rust/release/beta.py ready "v$env:VERSION" $env:COMMIT', 'inputs.beta_run'))
+                at -= 1
+            self.assertRegex(steps[at - 2]['name'], 'No (other )?login .*under way')
 
     def test_a_beta_needs_its_tag_and_to_be_the_newest(self):
         def ready(at='c' * 40, *more):
@@ -408,8 +416,9 @@ class Workflow(unittest.TestCase):
         # Also in a run whose failed jobs are run again after its tag was deleted.
         ask = 'python3 rust/release/beta.py ready "$TAG" "$COMMIT"'
         self.assertLess(publish.index(ask), publish.index('gh release create'))
-        steps = [step.get('run', '') for step in jobs['sign']['steps']]
-        self.assertLess(steps.index(ask), next(n for n, step in enumerate(steps) if 'beta.py quiet' in step))
+        [start] = [step['run'] for step in jobs['sign']['steps'] if 'signing-check.yml' in step.get('run', '')]
+        self.assertTrue(start.endswith('keep=true "beta_run=$GITHUB_RUN_ID" "commit=$COMMIT"'))
+        self.assertEqual(jobs['sign']['env']['COMMIT'], '${{ needs.plan.outputs.commit }}')
         self.assertNotIn('continue-on-error', text)
         self.assertEqual(jobs['clean']['if'], "${{ always() && needs.plan.outputs.go == 'true' "
                                               "&& needs.publish.result != 'success' }}")

@@ -22,7 +22,7 @@ on:
         type: string
         default: ''
       beta_run:
-        description: Only for beta.yml, which gives the number of its own run in place of a commit
+        description: Only for beta.yml, which gives the number of its own run, and as commit the one its tag points at
         type: string
         default: ''
 # Never two logins at once.
@@ -81,10 +81,13 @@ jobs:
           if (!(Test-Path "$kits\bin\*\x86\Inf2Cat.exe")) { throw 'Inf2Cat is still missing after installing the Windows Driver Kit' }
       - name: No other login under way
         run: python rust/release/signed_files.py others
-      # Without keep a run is the maintainer's way to clear a failed login, so that kind doesn't ask.
+      # A beta that was stopped while this waited in line has no tag any more.
+      - name: The beta can still be published
+        if: inputs.beta_run
+        run: python rust/release/beta.py ready "v$env:VERSION" $env:COMMIT
+      # Without keep a run is the maintainer's way to clear a failed login, but only of one from before it was started.
       - name: No failed login that nobody cleared
-        if: inputs.keep
-        run: python client/scripts/signing_logins.py
+        run: python client/scripts/signing_logins.py @(if ($env:KEEP -ne 'true') { '--run', $env:GITHUB_RUN_ID })
       - name: Log in to SimplySign
         env:
           CERTUM_USERNAME: ${{ secrets.CERTUM_USERNAME }}

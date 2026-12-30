@@ -2595,6 +2595,32 @@ class NightjarAutomationScripts(unittest.TestCase):
             self.assertEqual((ci.ROOT / '.github/scripts/issue-version-check.mjs').read_bytes(),
                              (ci.ROOT / 'client/.github/scripts/issue-version-check.mjs').read_bytes())
 
+    @unittest.skipUnless(sys.platform == 'linux' and shutil.which('jq'), 'runs the step with bash and jq')
+    def test_a_newer_rc_cancels_no_run_that_is_logging_in(self):
+        rc_wf = yaml.safe_load((ci.ROOT / 'client/.github/workflows/rc.yml').read_text(encoding='utf-8'))
+        step = rc_wf['jobs']['rc']['steps'][-1]['run']
+        cancel = step[:step.index('gh api "repos/$GITHUB_REPOSITORY/git/refs"')]
+
+        def job(status, login):
+            return {'jobs': [{'status': 'completed', 'steps': []}, {'status': status, 'steps': [{'name': 'Log in to SimplySign', 'status': login}]}]}
+        runs = {1: job('queued', 'pending'), 2: job('in_progress', 'pending'), 3: job('in_progress', 'in_progress'),
+                4: job('in_progress', 'completed'), 5: job('completed', 'completed'), 6: {'jobs': [{'status': 'queued'}]}}
+        with tempfile.TemporaryDirectory() as td:
+            for number, jobs in runs.items():
+                (pathlib.Path(td) / f'{number}.json').write_text(json.dumps(jobs), encoding='utf-8')
+            # Run 7 can't be read, so it isn't cancelled either.
+            stub = """gh() {
+              case "$1 $2" in
+                "run list") printf '%s\\n' 1 2 3 4 5 6 7 ;;
+                "run cancel") echo "$3" >> cancelled ;;
+                *) run=${2#*runs/}; jq -r "$4" "${run%%/*}.json" ;;
+              esac
+            }
+            """
+            subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', stub + cancel], cwd=td, check=True, capture_output=True, timeout=20,
+                           env=dict(os.environ, GITHUB_REPOSITORY='o/r'))
+            self.assertEqual((pathlib.Path(td) / 'cancelled').read_text().split(), ['1', '4', '5', '6'])
+
     def test_rc_notes_start_at_the_nearest_release_also_a_daily_beta(self):
         # A beta deletes the candidates it contains, and lists their changes itself.
         with tempfile.TemporaryDirectory() as td:

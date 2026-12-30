@@ -8,7 +8,7 @@ README.md in this folder has the order of a release.
   python rust/release/signed_files.py sums <folder> [--expect <sha256>]
   python rust/release/signed_files.py before-signing [--commit <sha>] [--keep]
   python rust/release/signed_files.py others
-  python rust/release/signed_files.py before-signing --keep --beta <run>
+  python rust/release/signed_files.py before-signing --keep --beta <run> --commit <sha>
   python rust/release/signed_files.py take --beta <run> --version 8.2.1-beta.1 --out <folder>
 
 `take` works on any PC with `gh`, so also before the tag. It only reads. All of this must fit:
@@ -175,7 +175,7 @@ def take(commit, version, out, build=None, beta=None):
             print(line)
         if not fits:
             raise Refused('; '.join(why) or f'no Signing check has kept signed files of build {found}. Run it on main with keep and '
-                          f'{f"beta_run {beta}" if beta else f"commit {commit}"}, then the Driver update test with its number as signed_run')
+                          f'{f"beta_run {beta} and its tag's commit" if beta else f"commit {commit}"}, then the Driver update test with its number as signed_run')
         if len(fits) > 1:
             raise Refused(f'Signing checks {" and ".join(str(fit[0]) for fit in fits)} both kept tested files of build {found}: '
                           'delete the artifact that is not meant')
@@ -187,9 +187,9 @@ def take(commit, version, out, build=None, beta=None):
 
 def before_signing(commit, keep, beta=None):
     """The build a Signing check signs."""
-    if beta and (commit or not keep):
-        raise Refused('a beta is signed to be kept, and its run names the build: no commit')
-    if keep and not (commit or beta):
+    if beta and not (commit and keep):
+        raise Refused('a beta is signed to be kept, and needs the commit its tag points at')
+    if keep and not commit:
         raise Refused('keep needs the commit that is going to be tagged')
     if commit and not re.fullmatch('[0-9a-f]{40}', commit):
         raise Refused('the commit must be its whole SHA')
@@ -204,9 +204,9 @@ def before_signing(commit, keep, beta=None):
     every = [made] if beta else runs('rust-windows.yml', 'push', 'workflow_dispatch', commit=commit, green=False) if keep else ()
     there = [f'{files["id"]} (build {files["build"]})' for files in kept(every, green=False) if not files['expired']]
     if there:
-        raise Refused(f'signed files of {commit or f"the beta {beta}"} are kept already: artifact {", ".join(there)}. Take them, or if they are no good, '
+        raise Refused(f'signed files of {commit} are kept already: artifact {", ".join(there)}. Take them, or if they are no good, '
                       'delete them first: gh api -X DELETE repos/RamazanKara/Rubylight/actions/artifacts/<number>')
-    print(f'::notice::signing the build of {"a beta" if beta else made["sha"]}, run {made["id"]}', file=sys.stderr)
+    print(f'::notice::signing the build of {commit or made["sha"]}, run {made["id"]}', file=sys.stderr)
     return made['id']
 
 
