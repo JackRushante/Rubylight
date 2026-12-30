@@ -138,6 +138,10 @@ pub fn blocker(path: &Path) -> Option<StartupBlocker> {
     }
 }
 
+/// `SEC_E_NO_CREDENTIALS`.
+#[cfg(any(windows, all(test, target_os = "linux")))]
+const NO_CREDENTIALS: i32 = 0x8009_030E_u32.cast_signed();
+
 /// Credential Guard is asked for only once Windows has refused the sign-in, so it is never blamed
 /// for a listener that did not answer, nor on a PC where Work starts.
 #[cfg(any(windows, all(test, target_os = "linux")))]
@@ -153,6 +157,9 @@ fn sign_in_reason(
         (Some(RefusalStep::Disconnected), Some(516)) => return RDP_SOCKET,
         (Some(RefusalStep::Disconnected), Some(2055))
         | (Some(RefusalStep::Disconnected2055), _) => true,
+        // Windows had nothing to pass on, as after a sign-in with a PIN. Then only a new
+        // sign-in helps. Any other answer leaves the cause open.
+        (Some(RefusalStep::Disconnected2055Credentials), Some(status)) => status != NO_CREDENTIALS,
         (Some(RefusalStep::Disconnected | RefusalStep::ExtendedDisconnect), _) => false,
         _ => return OWNER_SIGN_IN,
     };
@@ -170,10 +177,14 @@ fn measurement_reason(
 ) -> &'static str {
     match RefusalReason::from_error(error) {
         #[cfg(windows)]
-        Some(RefusalReason::OwnerSignIn) => sign_in_reason(
-            error,
-            butterpollo_win_io::workstation::credential_guard::running,
-        ),
+        Some(RefusalReason::OwnerSignIn) => {
+            // Fixed words and yes or no. 2055 alone names no cause.
+            tracing::warn!(
+                facts = ?workstation::sign_in::facts(),
+                "How this PC is signed in to, for the refused Work sign-in"
+            );
+            sign_in_reason(error, workstation::credential_guard::running)
+        }
         Some(reason) => reason.text(),
         None => MEASURE,
     }
@@ -1651,6 +1662,12 @@ mod tests {
             failure(RefusalStep::Disconnected2055, 5),
         ] {
             assert_eq!(sign_in_reason(&error, || None), RDP_LOGON);
+            assert_eq!(sign_in_reason(&error, || Some(true)), CREDENTIAL_GUARD);
+        }
+        // With nothing to pass on, the message says how to sign in again.
+        for (status, says) in [(NO_CREDENTIALS, OWNER_SIGN_IN), (0x0009_0312, RDP_LOGON)] {
+            let error = failure(RefusalStep::Disconnected2055Credentials, status);
+            assert_eq!(sign_in_reason(&error, || None), says);
             assert_eq!(sign_in_reason(&error, || Some(true)), CREDENTIAL_GUARD);
         }
     }
