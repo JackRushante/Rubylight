@@ -1086,7 +1086,14 @@ fn install(
         return Err(REPLACED.into());
     }
     #[cfg(windows)]
-    workstation::rdp::check().map_err(|error| refused_check("rdp_err", &error, LISTENER))?;
+    once_up(
+        workstation::rdp::check,
+        workstation::rdp::may_come_up,
+        || live(h),
+        RDP_PATIENCE,
+        Duration::from_millis(500),
+    )
+    .map_err(|error| refused_check("rdp_err", &error, LISTENER))?;
     #[cfg(any(windows, target_os = "macos"))]
     let config = h.config.read().map_err(|_| CONFIG)?.clone();
     #[cfg(target_os = "linux")]
@@ -1275,6 +1282,32 @@ fn install(
         |_| "Work registration failed. Check the TLS identity, local policy and recovery journal.",
     )?;
     Ok(())
+}
+
+/// After a restart this host can be there before Windows' Remote Desktop service. Nobody asked
+/// again then, and Work stayed off until somebody pressed "Check again".
+#[cfg(windows)]
+const RDP_PATIENCE: Duration = Duration::from_secs(20);
+
+/// Repeats `check` for as long as only something that is still starting is missing. Everything
+/// else is an answer at once.
+#[cfg(any(windows, all(test, target_os = "linux")))]
+fn once_up(
+    check: impl Fn() -> anyhow::Result<()>,
+    may_come_up: impl Fn(&anyhow::Error) -> bool,
+    live: impl Fn() -> bool,
+    patience: Duration,
+    look: Duration,
+) -> anyhow::Result<()> {
+    let started = Instant::now();
+    loop {
+        match check() {
+            Err(error) if may_come_up(&error) && live() && started.elapsed() < patience => {
+                std::thread::sleep(look);
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Asked before the general check, which only says that some session is open.
@@ -1620,6 +1653,36 @@ mod tests {
             assert_eq!(sign_in_reason(&error, || None), RDP_LOGON);
             assert_eq!(sign_in_reason(&error, || Some(true)), CREDENTIAL_GUARD);
         }
+    }
+
+    #[test]
+    fn a_remote_desktop_service_that_is_still_starting_is_waited_for() {
+        let looks = std::cell::Cell::new(0);
+        let run = |ready_at: u32, starting: bool, live_until: u32, patience| {
+            looks.set(0);
+            once_up(
+                || {
+                    looks.set(looks.get() + 1);
+                    if looks.get() >= ready_at {
+                        Ok(())
+                    } else {
+                        Err(anyhow::anyhow!("not up"))
+                    }
+                },
+                |_| starting,
+                || looks.get() < live_until,
+                patience,
+                Duration::ZERO,
+            )
+            .is_ok()
+        };
+        let long = Duration::from_secs(60);
+        assert_eq!((run(4, true, 99, long), looks.get()), (true, 4));
+        // Remote Desktop off or somebody else on its port: no wait changes that.
+        assert_eq!((run(4, false, 99, long), looks.get()), (false, 1));
+        // The host ends, or the service never comes.
+        assert_eq!((run(4, true, 2, long), looks.get()), (false, 2));
+        assert_eq!((run(4, true, 99, Duration::ZERO), looks.get()), (false, 1));
     }
 
     #[test]
