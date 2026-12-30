@@ -7,7 +7,8 @@
 # only the version of a release still to come, and each build once. If their test fails,
 # delete them at once (rust/release/README.md). Without `keep` the result is thrown
 # away: that only shows that signing still works, after anything changed on Certum's
-# side (a new SimplySign Desktop, a renewed certificate).
+# side (a new SimplySign Desktop, a renewed certificate). The daily beta (beta.yml) starts it with
+# `beta_run`, tests the files the same way and deletes them itself when something fails.
 name: Signing check
 on:
   workflow_dispatch:
@@ -18,6 +19,10 @@ on:
         default: false
       commit:
         description: The commit that is going to be tagged, its whole SHA. Needed to keep the files, otherwise main's newest build
+        type: string
+        default: ''
+      beta_run:
+        description: Only for beta.yml, which gives the number of its own run in place of a commit
         type: string
         default: ''
 # Never two logins at once.
@@ -38,6 +43,7 @@ jobs:
       RUBYLIGHT_NETWORK_SDKS: '1'
       KEEP: ${{ inputs.keep }}
       COMMIT: ${{ inputs.commit }}
+      BETA_RUN: ${{ inputs.beta_run }}
     defaults:
       run:
         shell: pwsh
@@ -45,7 +51,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
       - name: The build to sign
         run: |
-          $asked = @(if ($env:COMMIT) { '--commit', $env:COMMIT }; if ($env:KEEP -eq 'true') { '--keep' })
+          $asked = @(if ($env:COMMIT) { '--commit', $env:COMMIT }; if ($env:KEEP -eq 'true') { '--keep' }; if ($env:BETA_RUN) { '--beta', $env:BETA_RUN })
           $run = python rust/release/signed_files.py before-signing @asked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           gh run download $run -R $env:GITHUB_REPOSITORY -n butterpollo-rust-windows-x64 -D build
@@ -54,6 +60,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $setup = Get-ChildItem build -Filter 'butterpollo-setup-*.exe' | Select-Object -First 1
           $version = $setup.BaseName -replace '^butterpollo-setup-', ''
+          if ([bool]$env:BETA_RUN -ne ($version -match '-beta\.\d+$')) { throw "${version}: only the daily beta signs a beta version, and it signs nothing else" }
           if ($env:KEEP -eq 'true') {
             # A tag alone is no release: its run may have stopped because these files were missing.
             $releases = @(gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')

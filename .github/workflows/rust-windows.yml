@@ -30,13 +30,21 @@ on:
         description: Only rewrite the published release's text from rust/RELEASE_NOTES.md on main; no build
         type: boolean
         default: false
+  # The daily beta (beta.yml): only the packages, of a commit that sets the beta's version on top of a commit
+  # whose tests main has passed. They stay in the caller's run, so nothing takes them for a build of main.
+  workflow_call:
+    inputs:
+      beta:
+        description: The beta's version commit (rust/release/beta.py)
+        type: string
+        required: true
 env:
   # Ordinary builds exercise SDKs off. Both host package jobs override this for every ref.
   RUBYLIGHT_NETWORK_SDKS: '0'
 
 concurrency:
   # A release run is never cancelled by a later push to main.
-  group: butterpollo-rust-${{ github.ref }}-${{ inputs.publish && 'publish' || inputs.notes && 'notes' || github.event_name == 'schedule' && 'weekly' || 'ci' }}
+  group: butterpollo-rust-${{ github.ref }}-${{ inputs.beta && 'beta' || inputs.publish && 'publish' || inputs.notes && 'notes' || github.event_name == 'schedule' && 'weekly' || 'ci' }}
   cancel-in-progress: true
 jobs:
   # Skip the full LTO + WDK + installer package on ordinary PR / wip/** pushes
@@ -297,7 +305,7 @@ jobs:
   # ask for it. tools/ci.py stops at the first red job.
   wincheck:
     needs: [tag, gate]
-    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes }}
+    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes && !inputs.beta }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -329,7 +337,7 @@ jobs:
         run: python3 tools/dev.py wincheck
   linux:
     needs: [tag, gate]
-    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes }}
+    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes && !inputs.beta }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -361,7 +369,7 @@ jobs:
   # package.
   test:
     needs: [tag, gate]
-    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes }}
+    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes && !inputs.beta }}
     runs-on: windows-2022
     timeout-minutes: 60
     permissions:
@@ -442,7 +450,7 @@ jobs:
   # Clippy and the release tooling tests (web console runs in web-lint).
   lint:
     needs: [tag, gate]
-    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes }}
+    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes && !inputs.beta }}
     runs-on: windows-2022
     timeout-minutes: 45
     permissions:
@@ -503,7 +511,7 @@ jobs:
   # Web console typecheck, build check and unit tests (parallel with Windows lint).
   web-lint:
     needs: [tag, gate]
-    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes }}
+    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && needs.gate.outputs.green != 'true' && !inputs.notes && !inputs.beta }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -528,7 +536,7 @@ jobs:
   # passed in this run or, on main, in the earlier run gate found. Skipped without one, the run ends red.
   checks:
     needs: [tag, gate, test, lint, web-lint, linux]
-    if: ${{ !cancelled() && !needs.tag.outputs.run && !inputs.notes }}
+    if: ${{ !cancelled() && !needs.tag.outputs.run && !inputs.notes && !inputs.beta }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -551,7 +559,7 @@ jobs:
   # removed on clean systems. Those are the newest images on purpose: people install on them.
   linux-package:
     needs: [tag, changes]
-    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && !inputs.notes && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.package == 'true') }}
+    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && !inputs.notes && (github.event_name != 'schedule' || inputs.beta) && (needs.changes.result != 'success' || needs.changes.outputs.package == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -562,6 +570,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          ref: ${{ inputs.beta }}
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -637,7 +646,7 @@ jobs:
   # The release build and package, and a release's signing.
   windows:
     needs: [tag, changes]
-    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && !inputs.notes && github.event_name != 'schedule' && (needs.changes.result != 'success' || needs.changes.outputs.package == 'true') }}
+    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && !inputs.notes && (github.event_name != 'schedule' || inputs.beta) && (needs.changes.result != 'success' || needs.changes.outputs.package == 'true') }}
     runs-on: windows-2022
     # A signed release builds without the cache and waits for a SignPath
     # approver once per request (up to three requests, an hour each). A
@@ -660,6 +669,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ inputs.beta }}
       - uses: ./.github/actions/setup-windows-rust
         id: msys
         with:
@@ -949,7 +960,7 @@ jobs:
   # On a push it runs when setup, the service or a driver changed since the branch last passed it.
   driver-update:
     needs: windows
-    if: ${{ !cancelled() && needs.windows.result == 'success' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/wip/')) || (github.event_name == 'workflow_dispatch' && !inputs.publish && !inputs.notes)) }}
+    if: ${{ !cancelled() && needs.windows.result == 'success' && ((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/wip/')) || (github.event_name == 'workflow_dispatch' && !inputs.publish && !inputs.notes && !inputs.beta)) }}
     permissions:
       contents: read
       actions: read
@@ -974,6 +985,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
+          ref: ${{ inputs.beta }}
           persist-credentials: false
       - name: Get the package and 8.0.1
         env:
@@ -996,7 +1008,7 @@ jobs:
   # release; publish never waits on it.
   nvidia:
     needs: tag
-    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && !inputs.notes && github.event_name != 'schedule' }}
+    if: ${{ !cancelled() && needs.tag.result != 'failure' && !needs.tag.outputs.run && !inputs.notes && (github.event_name != 'schedule' || inputs.beta) }}
     runs-on: windows-2022
     timeout-minutes: 45
     permissions:
@@ -1006,6 +1018,8 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ inputs.beta }}
       - name: Rust toolchain
         run: |
           rustup toolchain install 1.98.1-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy

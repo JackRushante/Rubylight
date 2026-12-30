@@ -328,7 +328,7 @@ chmod +x "$2"/configure"""
         # main's own package is always built here: a branch's is for validation only.
         self.assertNotIn('gate', jobs['windows']['needs'])
         checks = jobs['checks']
-        self.assertEqual(checks['if'], '${{ !cancelled() && !needs.tag.outputs.run && !inputs.notes }}')
+        self.assertEqual(checks['if'], '${{ !cancelled() && !needs.tag.outputs.run && !inputs.notes && !inputs.beta }}')
         for job in ('test', 'lint', 'web-lint', 'linux'):
             self.assertNotIn('continue-on-error', jobs[job])
 
