@@ -4,12 +4,14 @@
 use anyhow::{Result, bail};
 
 mod arrangement;
+mod drop_watch;
 mod watch;
 
 pub use arrangement::{
     Arrangement, HostDisplay, OnNow, beside_the_users, chosen_layout, layout_mismatch,
     recalled_over, switched_back_on, switched_back_on_at,
 };
+pub use drop_watch::{DropAction, DropWatch};
 pub use watch::{
     HeartbeatThrottle, LayoutAction, LayoutWatch, PrimaryAction, PrimaryChange, PrimaryWatch,
     primary_moved,

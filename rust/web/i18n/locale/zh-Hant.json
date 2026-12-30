@@ -6285,6 +6285,8 @@
 "Windows injection": "Windows 注入",
 "Windows keeps the controllers of this PC to your own session. Rubylight checks this again for each background game.": "Windows 將這部電腦的控制器限制在你自己的工作階段中。Rubylight 會在每次啟動背景遊戲時再次檢查。",
 "Windows kept switching a monitor back on during the stream, so it stays on until the stream ends. A monitor that loses its signal in standby or scans its inputs (Auto Scan) reconnects like this; turn that off on the monitor, or use the Extended layout.": "Windows 在串流期間不斷重新開啟某部顯示器，因此它會保持開啟到串流結束。在待命時失去訊號或會掃描輸入來源（自動掃描）的顯示器會這樣重新連接；請在顯示器上關閉該功能，或使用「延伸」配置。",
+"Something on the PC keeps switching the streamed display off, so Rubylight left your monitors on until the stream ends. Try the monitor layout “Extend (make stream primary)”, and close other programs that change the displays.": "電腦上有程式不斷關閉正在串流的顯示器，因此 Rubylight 讓您的顯示器保持開啟到串流結束。請嘗試「延伸（串流為主要顯示器）」配置，並關閉其他會變更顯示器設定的程式。",
+"Something on the PC keeps switching the streamed display off. Rubylight switches it on again after a short wait. Close other programs that change the displays.": "電腦上有程式不斷關閉正在串流的顯示器。Rubylight 會在短暫等待後重新開啟它。請關閉其他會變更顯示器設定的程式。",
 "Windows kept taking it back": "Windows 不斷把它收回",
 "Windows left the new virtual display off, often because it recalled a saved layout for the other displays.": "Windows 讓新的虛擬顯示器保持關閉，通常是因為它恢復了其他顯示器的已儲存配置。",
 "Windows lists a game controller assigned to a different session. Rubylight cannot confirm who receives its input.": "Windows 列出一個指派給其他工作階段的遊戲控制器。Rubylight 無法確認由誰接收其輸入。",

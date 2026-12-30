@@ -6285,6 +6285,8 @@
 "Windows injection": "Windows の入力挿入",
 "Windows keeps the controllers of this PC to your own session. Rubylight checks this again for each background game.": "Windows は、この PC のコントローラーをあなたのセッションに限定しています。Rubylight はバックグラウンドゲームごとに改めて確認します。",
 "Windows kept switching a monitor back on during the stream, so it stays on until the stream ends. A monitor that loses its signal in standby or scans its inputs (Auto Scan) reconnects like this; turn that off on the monitor, or use the Extended layout.": "ストリーム中に Windows がモニターを繰り返しオンに戻したため、ストリームが終わるまでオンのままにします。スタンバイで信号が切れるモニターや、入力を自動で切り替えるモニター（Auto Scan）は、このように再接続されます。モニターでその機能をオフにするか、ディスプレイの配置で「拡張」を使ってください。",
+"Something on the PC keeps switching the streamed display off, so Rubylight left your monitors on until the stream ends. Try the monitor layout “Extend (make stream primary)”, and close other programs that change the displays.": "PC 上の何かがストリーム中のディスプレイを繰り返しオフにしているため、Rubylight はストリームが終わるまでモニターをオンのままにします。ディスプレイの配置で「拡張（ストリームをメインに）」を試し、ディスプレイの設定を変更するほかのプログラムを終了してください。",
+"Something on the PC keeps switching the streamed display off. Rubylight switches it on again after a short wait. Close other programs that change the displays.": "PC 上の何かがストリーム中のディスプレイを繰り返しオフにしています。Rubylight は少し待ってからオンに戻します。ディスプレイの設定を変更するほかのプログラムを終了してください。",
 "Windows kept taking it back": "Windows が繰り返し元に戻しました",
 "Windows left the new virtual display off, often because it recalled a saved layout for the other displays.": "Windows が新しい仮想ディスプレイをオフのままにしました。多くの場合、他のディスプレイ用に保存された配置を呼び出したことが原因です。",
 "Windows lists a game controller assigned to a different session. Rubylight cannot confirm who receives its input.": "Windows には、別のセッションに割り当てられたゲームコントローラーがあります。Rubylight は、その入力をどのセッションが受け取るかを確認できません。",

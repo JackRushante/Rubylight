@@ -6285,6 +6285,8 @@
 "Windows injection": "Windows 주입",
 "Windows keeps the controllers of this PC to your own session. Rubylight checks this again for each background game.": "Windows가 이 PC의 컨트롤러를 내 세션으로 제한합니다. Rubylight는 백그라운드 게임마다 이를 다시 확인합니다.",
 "Windows kept switching a monitor back on during the stream, so it stays on until the stream ends. A monitor that loses its signal in standby or scans its inputs (Auto Scan) reconnects like this; turn that off on the monitor, or use the Extended layout.": "스트리밍 중 Windows가 모니터를 계속 다시 켜서 스트림이 끝날 때까지 켜진 상태로 둡니다. 대기 모드에서 신호가 끊기거나 입력을 검색하는(Auto Scan) 모니터는 이렇게 다시 연결됩니다. 모니터에서 이 기능을 끄거나 ‘확장’ 배치를 사용하세요.",
+"Something on the PC keeps switching the streamed display off, so Rubylight left your monitors on until the stream ends. Try the monitor layout “Extend (make stream primary)”, and close other programs that change the displays.": "PC의 무언가가 스트리밍 중인 디스플레이를 계속 꺼서 Rubylight가 스트림이 끝날 때까지 모니터를 켜진 상태로 둡니다. ‘확장(스트림을 주 디스플레이로)’ 배치를 사용해 보고, 디스플레이 설정을 바꾸는 다른 프로그램을 종료하세요.",
+"Something on the PC keeps switching the streamed display off. Rubylight switches it on again after a short wait. Close other programs that change the displays.": "PC의 무언가가 스트리밍 중인 디스플레이를 계속 끄고 있습니다. Rubylight가 잠시 기다린 뒤 다시 켭니다. 디스플레이 설정을 바꾸는 다른 프로그램을 종료하세요.",
 "Windows kept taking it back": "Windows가 계속 되돌렸습니다",
 "Windows left the new virtual display off, often because it recalled a saved layout for the other displays.": "Windows가 새 가상 디스플레이를 끈 상태로 두었습니다. 보통 다른 디스플레이의 저장된 배치를 불러왔기 때문입니다.",
 "Windows lists a game controller assigned to a different session. Rubylight cannot confirm who receives its input.": "Windows에 다른 세션에 할당된 게임 컨트롤러가 있습니다. 입력이 어디로 전달되는지 Rubylight가 확인할 수 없습니다.",

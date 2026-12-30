@@ -774,3 +774,54 @@ fn retained_display_matches_covers_physical_virtual_and_joined_transitions() {
         Some("shared-guid")
     ));
 }
+
+#[test]
+fn drops_during_the_lock_screen_a_resume_or_an_own_change_are_laid_out_as_ever() {
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let drop_at = |machine: &mut DisplaySessionMachine, live, now| {
+        machine.begin_recovery(now);
+        machine.note_drop(live, false, now);
+        machine.recovery.leave_alone
+    };
+    type Reason = fn(&mut DisplaySessionMachine, Instant);
+    let reasons: [Reason; 6] = [
+        |machine, now| {
+            machine.observe_desktop_change(true, 1, false, false, now);
+        },
+        // Another user session on the console.
+        |machine, now| {
+            machine.observe_desktop_change(false, 2, false, false, now);
+        },
+        // Another stream's display left.
+        |machine, now| {
+            machine.observe_desktop_change(false, 1, true, false, now);
+        },
+        |machine, now| machine.notice_resume(1, now),
+        |machine, now| machine.own_display_change(now),
+        // The stream itself comes back from a pause.
+        |machine, now| machine.note_drop(false, false, now),
+    ];
+    for (i, reason) in reasons.into_iter().enumerate() {
+        let mut machine = DisplaySessionMachine::launch(start, 0, 0, false, false);
+        machine.observe_desktop_change(false, 1, false, false, at(0));
+        machine.notice_resume(0, at(0));
+        // The first look at the desktop is no reason.
+        let mut calm = DisplaySessionMachine::launch(start, 0, 0, false, false);
+        calm.notice_resume(0, at(60));
+        reason(&mut machine, at(60));
+        for s in 60..64 {
+            assert!(!drop_at(&mut machine, true, at(s)), "reason {i} at {s}");
+        }
+        let calm: Vec<_> = (60..64).map(|s| drop_at(&mut calm, true, at(s))).collect();
+        assert_eq!(calm, [false, false, true, true]);
+    }
+    // A new recovery starts without what the last one decided.
+    let mut machine = DisplaySessionMachine::launch(start, 0, 0, false, false);
+    for s in 0..3 {
+        drop_at(&mut machine, true, at(s));
+    }
+    assert!(machine.recovery.leave_alone);
+    machine.begin_recovery(at(4));
+    assert!(!machine.recovery.leave_alone);
+}

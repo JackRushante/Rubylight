@@ -432,6 +432,29 @@ fn a_monitor_left_on_after_repeated_returns_says_so_on_the_card() {
 }
 
 #[test]
+fn a_display_something_keeps_switching_off_says_so_on_the_card() {
+    let first = Arc::new(Warnings::default());
+    let report = ModeReport::new(first.clone(), (None, None, None), 60_000);
+    report.keep_on();
+    report.switched_off(true);
+    // One notice, with the cause: not the advice for a single monitor too.
+    assert_eq!(codes(&first), ["display_switched_off"]);
+    assert!(
+        first.snapshot()[0]
+            .message
+            .contains("left your monitors on")
+    );
+    let second = Arc::new(Warnings::default());
+    report.attach(second.clone());
+    assert_eq!(codes(&second), ["display_switched_off"]);
+    // Other layouts never turned the monitors off.
+    let other = Arc::new(Warnings::default());
+    ModeReport::new(other.clone(), (None, None, None), 60_000).switched_off(false);
+    assert_eq!(codes(&other), ["display_switched_off"]);
+    assert!(!other.snapshot()[0].message.contains("your monitors"));
+}
+
+#[test]
 fn a_repair_that_failed_says_so_on_the_card_of_the_launch_in_progress() {
     let first = Arc::new(Warnings::default());
     let report = ModeReport::new(first.clone(), (None, None, None), 60_000);
