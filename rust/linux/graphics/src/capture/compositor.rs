@@ -30,6 +30,8 @@ pub struct Session {
     encoder: Device,
     /// Whether the thread was last known to use GPU buffers.
     on_gpu: AtomicBool,
+    /// The publication that first showed the latest desktop.
+    origin: u64,
 }
 impl Session {
     pub fn open(name: &str, hdr: bool, config: &Config) -> Result<Self> {
@@ -151,6 +153,7 @@ impl Session {
             cursor,
             encoder,
             on_gpu: gpu.into(),
+            origin: 0,
         })
     }
     pub fn set_cursor(&self, enabled: bool) {
@@ -158,7 +161,7 @@ impl Session {
             self.runner.wake();
         }
     }
-    pub fn take(&self, origin: u64) -> Result<Option<GpuImage>> {
+    pub fn take(&mut self, origin: u64) -> Result<Option<GpuImage>> {
         if self.on_gpu.load(Ordering::Relaxed) && self.encoder.through_memory() {
             // The desktop may stand still; the thread must not wait for its next picture.
             self.on_gpu.store(false, Ordering::Relaxed);
@@ -166,7 +169,7 @@ impl Session {
         }
         let mut image = self.runner.take()?;
         if let Some(image) = &mut image {
-            image.origin = origin;
+            image.keep_origin(&mut self.origin, origin);
         }
         Ok(image)
     }
@@ -304,4 +307,57 @@ pub(super) fn picture(mut frame: Frame, device: &Device, desktop: bool) -> GpuIm
     image.captured = stamp.unwrap_or(detected);
     image.wgc_stamp = stamp;
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use butterpollo_media_policy::capture_policy::desktop_changed;
+
+    fn image(desktop_updated: bool) -> GpuImage {
+        let mut image = GpuImage::blank();
+        image.desktop_updated = desktop_updated;
+        image
+    }
+
+    #[test]
+    fn a_pointer_move_is_no_new_desktop_but_never_hides_one() {
+        let (step, steps) = std::sync::mpsc::channel::<Vec<bool>>();
+        let (put, done) = std::sync::mpsc::channel();
+        let (runner, ()) = Runner::start("test cast", move |slot, ready| {
+            let _ = ready.send(Ok(()));
+            for pictures in steps {
+                for desktop in pictures {
+                    slot.put(image(desktop));
+                }
+                let _ = put.send(());
+            }
+        })
+        .unwrap();
+        let mut session = Session {
+            runner,
+            cursor: Arc::default(),
+            encoder: Device::none(),
+            on_gpu: false.into(),
+            origin: 0,
+        };
+        // Dropped before the session, whose thread ends with it, also when a check fails.
+        let step = step;
+        let mut submitted = 0;
+        let mut changed = |pictures: &[bool], publication| {
+            step.send(pictures.to_vec()).unwrap();
+            done.recv().unwrap();
+            let image = session.take(publication).unwrap().unwrap();
+            let changed = desktop_changed(image.desktop_updated, image.origin, submitted);
+            submitted = image.origin;
+            changed
+        };
+        assert!(changed(&[true], 1));
+        assert!(!changed(&[false], 2));
+        assert!(!changed(&[false], 2));
+        assert!(changed(&[true], 2));
+        // A move that replaces a picture nobody took yet still brings that picture.
+        assert!(changed(&[true, false], 3));
+        assert!(!changed(&[false], 4));
+    }
 }

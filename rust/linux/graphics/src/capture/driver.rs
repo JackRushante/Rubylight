@@ -78,10 +78,7 @@ impl Session {
     pub fn take(&mut self, origin: u64) -> Result<Option<GpuImage>> {
         let mut image = self.runner.take()?;
         if let Some(image) = &mut image {
-            if image.desktop_updated || self.origin == 0 {
-                self.origin = origin;
-            }
-            image.origin = self.origin;
+            image.keep_origin(&mut self.origin, origin);
         }
         Ok(image)
     }

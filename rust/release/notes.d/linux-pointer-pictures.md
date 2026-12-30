@@ -1,0 +1,1 @@
+- **Moving the mouse could make a game with a frame limit choppy on KDE Plasma and GNOME.** Rubylight counted movements of the pointer as new pictures. With the usual frame pacing, the game’s own pictures now come first. Thanks to [@MaxRozendaal](https://github.com/RamazanKara/Rubylight/issues/484) for measurements that showed how the pointer disturbs a game on KDE Plasma.
