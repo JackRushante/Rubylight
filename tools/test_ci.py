@@ -2595,6 +2595,38 @@ class NightjarAutomationScripts(unittest.TestCase):
             self.assertEqual((ci.ROOT / '.github/scripts/issue-version-check.mjs').read_bytes(),
                              (ci.ROOT / 'client/.github/scripts/issue-version-check.mjs').read_bytes())
 
+    def test_rc_notes_start_at_the_nearest_release_also_a_daily_beta(self):
+        # A beta deletes the candidates it contains, and lists their changes itself.
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td)
+            _git(repo, 'init', '-q', '-b', 'main')
+            commit = lambda text: (_git(repo, 'commit', '-q', '--allow-empty', '-m', text), _git(repo, 'rev-parse', 'HEAD'))[1]
+            commit('Zero')
+            _git(repo, 'tag', 'v9.8.0')
+            commit('First')
+            _git(repo, 'tag', 'v9.8.1-rc.1')
+            second = commit('Second')
+            _git(repo, 'checkout', '-q', '--detach')
+            commit('Rubylight 9.8.1-beta.1: only the version')
+            _git(repo, 'tag', 'v9.8.1-beta.1')
+            _git(repo, 'checkout', '-q', 'main')
+            head = commit('Third')
+            stub = repo / 'api.cjs'
+            stub.write_text('globalThis.fetch = async () => ({ok: true, json: () => JSON.parse(process.env.FAKE)});', encoding='utf-8')
+
+            def notes(sha, tag, *tags):
+                releases = [{'tag_name': name, 'draft': name in drafts, 'prerelease': '-' in name, 'created_at': '2026-11-01T00:00:00Z'} for name in tags]
+                subprocess.run(['node', '--require', str(stub), str(ci.ROOT / '.github/scripts/rc.mjs'), 'notes', tag, sha, 'out.md'], cwd=repo,
+                               env=dict(os.environ, FAKE=json.dumps(releases), GITHUB_REPOSITORY='o/r', GITHUB_TOKEN='t', GITHUB_OUTPUT=''),
+                               check=True, capture_output=True, timeout=20)
+                return re.findall(r'(?m)^(?:## Changes since (.*)|- (\w+) \()', (repo / 'out.md').read_text(encoding='utf-8'))
+            drafts = ()
+            self.assertEqual(notes(head, 'v9.8.1-rc.3', 'v9.8.1-beta.1', 'v9.8.0', 'v9.8.1-rc.1'), [('v9.8.1-beta.1', ''), ('', 'Third')])
+            self.assertEqual(notes(second, 'v9.8.1-rc.2', 'v9.8.0', 'v9.8.1-rc.1'), [('v9.8.1-rc.1', ''), ('', 'Second')])
+            drafts = ('v9.8.1-beta.1',)
+            self.assertEqual(notes(head, 'v9.8.1-rc.3', 'v9.8.1-beta.1', 'v9.8.0'),
+                             [('v9.8.0', ''), ('', 'Third'), ('', 'Second'), ('', 'First')])
+
     def test_rc_prune_removes_superseded_failed_draft_and_keeps_full_release(self):
         requests = []
 

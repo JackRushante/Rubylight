@@ -639,7 +639,8 @@ class PreviousService(unittest.TestCase):
         tag = lambda current: (self.tool.previous_release(releases, current) or {}).get('tag_name')
         self.assertEqual(tag('3.3.0'), 'v3.3.0-rc.1')
         self.assertEqual(tag('3.3.0-rc.2'), 'v3.3.0-rc.1')
-        self.assertEqual(tag('3.3.0-rc.1'), 'v3.3.0-beta.2')
+        # Never a beta, which may be deleted during the download.
+        self.assertEqual(tag('3.3.0-rc.1'), 'v3.2.1')
         # A run again for a release already out takes the one before it.
         self.assertEqual(tag('3.2.1'), 'v3.2.0')
         self.assertEqual(tag('2.6.10'), 'v2.6.9')
