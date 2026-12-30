@@ -74,4 +74,4 @@ AI-assisted changes are welcome on the same terms: you understand every line, an
 
 ## Pull requests
 
-Keep each pull request to one change with a clear description of what a user would notice, link the issue it fixes, and include screenshots for console changes. Contributions are GPL-3.0-only, like the rest of the project.
+Keep each pull request to one change with a clear description of what a user would notice, link the issue it fixes, and include screenshots for console changes. Contributions are GPL-3.0-only, like the rest of the project. For your own code in `client/` you also give the [App Store Distribution Exception](../client/APP-STORE-EXCEPTION.md), which lets Nightjar be offered in app stores while its source stays available under the GPL. If you don't want that, say so in the pull request.
