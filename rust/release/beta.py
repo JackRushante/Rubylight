@@ -2,6 +2,7 @@
 
   python rust/release/beta.py plan --notes <file> [--rehearse]
   python rust/release/beta.py verify <commit>
+  python rust/release/beta.py ready <tag> <commit>
   python rust/release/beta.py quiet
   python rust/release/beta.py start <workflow.yml> [name=value ...]
   python rust/release/beta.py wait <run> [--minutes 120]
@@ -13,13 +14,15 @@ plan     takes main's newest green commit and decides whether there is a beta to
          --rehearse plans one even without changes.
 verify   ends with 0 only for a commit on main, or one on top of main that changes nothing but the version and takes
          its workflows from a newer commit of main.
-quiet    waits until no run that may log in to the signing account is going. Then it refuses if the last login failed,
-         and writes go=false if a release began meanwhile.
+ready    ends with 0 only while the beta's tag points at its commit and no full release is as new. Asked before a login is
+         spent on it and before it is published.
+quiet    waits until no run that may log in to the signing account is going. Then it refuses after a failed login that
+         nobody cleared (client/scripts/signing_logins.py), and writes go=false if a release began meanwhile.
 start    starts a workflow on main and writes its run. `wait` ends with 0 only if that run ends green.
 clean    deletes the tag, the draft and the kept signed files of a beta that wasn't published.
 prune    deletes the betas older than the newest full release, and the unsigned release candidates that a published beta
-         contains: a host reads only the newest 30 releases, and the weekly version has to stay among them. Also the tag
-         of a beta that stopped before `clean` could.
+         contains: a host reads only the newest 30 releases, and the weekly version has to stay among them. Also what a
+         beta left that stopped before `clean` could: its tag, its draft and its kept signed files.
 
 X.Y.Z is the patch after the released version, so 8.3.0 < 8.3.1-beta.1 < 8.3.1-beta.2 < 8.3.1. The version commit is on
 top of main's commit, outside any branch: its only ref is the beta's tag. GitHub never lets a workflow's token tag a
@@ -28,6 +31,8 @@ main's newest workflows, which are also the ones that build it, and is tagged be
 """
 import argparse, base64, itertools, json, math, os, pathlib, re, subprocess, sys, tempfile, time
 import signed_files
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[2] / 'client/scripts'))
+import signing_logins
 from signed_files import Refused, api
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -35,9 +40,8 @@ REPOSITORY = os.environ.get('GITHUB_REPOSITORY', 'RamazanKara/Rubylight')
 PAGE = f'https://github.com/{REPOSITORY}'
 TAG = re.compile(r'v(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?')
 CANDIDATE = re.compile(r'v\d+\.\d+\.\d+-rc\.\d+')
-# The files that carry the workspace version, and what a line of them with a version looks like.
+# The files that carry the workspace version.
 VERSIONED = ('Cargo.toml', 'Cargo.lock', 'rust/web/package.json', 'rust/web/package-lock.json')
-VERSION_LINE = re.compile(r'([+-])\s*"?version"?\s*[=:]\s*"([^"]+)",?')
 # What the host is made of: rust-windows.yml's paths and the Mac app, less what only tests or releases it.
 SOURCES = ('rust/**', 'client/protocol/**', 'packaging/linux/**', 'packaging/debian/**', 'packaging/macos/**',
            'client/app/src/main/jni/pyrowave-renderer/prebuilt/include/**', 'Cargo.*', 'rust-toolchain.toml', '.cargo/**',
@@ -53,15 +57,12 @@ TAKEN = 'rubylight-signed'  # beta.yml's own copy, once it has taken them.
 ONLY_VERSION = 'Rubylight {}: only the version'
 WORKFLOWS = '.github/workflows'
 BOT = {'NAME': 'github-actions[bot]', 'EMAIL': '41898282+github-actions[bot]@users.noreply.github.com'}
-LOGIN = 'Log in to SimplySign'
-# Where that step is, here and in Nightjar's repository.
-LOGIN_STEPS = ((None, 'signing-check.yml'), ('RamazanKara/nightjar', 'release.yml'))
 
 
-def git(*arguments, tree=None):
+def git(*arguments, tree=None, ok=(0,)):
     who = {f'GIT_{role}_{what}': value for role in ('AUTHOR', 'COMMITTER') for what, value in BOT.items()}
     done = subprocess.run(['git', *arguments], cwd=tree or ROOT, env=os.environ | who, capture_output=True, text=True, encoding='utf-8')
-    if done.returncode:
+    if done.returncode not in ok:
         raise Refused(f'git {arguments[0]}: {done.stderr.strip()}')
     return done.stdout.strip()
 
@@ -96,7 +97,7 @@ def key(tag):
 
 def releases():
     # The newest 100. The full release is among them: prune keeps the others few.
-    return api('releases', '.[] | {id, tag: .tag_name, draft, pre: .prerelease} | tojson')
+    return api('releases', '.[] | {id, tag: .tag_name, draft, pre: .prerelease, bot: (.author.login == "github-actions[bot]")} | tojson')
 
 
 def newest(every, beta):
@@ -131,8 +132,9 @@ def green(full):
         except Refused as reason:
             print(reason)
             continue
-        if tools and tools['conclusion'] in signed_files.RED:
-            print(f'{sha}: Developer workflow checks {tools["id"]} ended with {tools["conclusion"]}')
+        # None at all is a commit that touches nothing they check. One that was cancelled or isn't done says nothing.
+        if tools and tools['conclusion'] != 'success':
+            print(f'{sha}: Developer workflow checks {tools["id"]} ended with {tools["conclusion"] or "no result yet"}')
             continue
         return sha
     return None
@@ -166,8 +168,31 @@ def notes(tag, commit, previous, full, lines):
     ]) + '\n'
 
 
+def version_tree(commit, version, workflows):
+    """The tree of main's commit with this version, set by the commit's own bump.py, and these workflows."""
+    with tempfile.TemporaryDirectory() as folder:
+        tree = pathlib.Path(folder) / 'tree'
+        git('worktree', 'add', '--quiet', '--detach', str(tree), commit)
+        try:
+            subprocess.run([sys.executable, str(tree / 'rust/release/bump.py'), version], check=True, cwd=tree, stdout=subprocess.DEVNULL)
+            git('add', *VERSIONED, tree=tree)
+            git('rm', '-rq', '--cached', WORKFLOWS, tree=tree)
+            git('read-tree', f'--prefix={WORKFLOWS}/', workflows, tree=tree)
+            return git('write-tree', tree=tree)
+        finally:
+            git('worktree', 'remove', '--force', str(tree))
+
+
+def version_commit(commit, version):
+    """A commit on top of main's that only sets the version, so that the programs, packages and drivers bear it and the
+    beta's tag holds exactly what was built. Its workflows are main's newest."""
+    git('fetch', '--quiet', 'origin', 'main')
+    return git('commit-tree', version_tree(commit, version, f'origin/main:{WORKFLOWS}'), '-p', commit, '-m',
+               f'{ONLY_VERSION.format(version)}, on top of {commit[:10]}')
+
+
 def verify(commit):
-    """The commit of main that this one is, or is on top of with nothing but another version and newer workflows of main."""
+    """The commit of main that this one is, or is on top of as version_commit makes it."""
     if not re.fullmatch('[0-9a-f]{40}', commit):
         raise Refused('the commit must be its whole SHA')
     # GitHub also hands out the commits of forks by their SHA, so only the history of main counts.
@@ -177,42 +202,15 @@ def verify(commit):
     if len(parents) != 1 or not contains('origin/main', parents[0]):
         raise Refused(f'{commit} is neither on main nor right on top of it')
     since = git('rev-list', f'{parents[0]}..origin/main').splitlines()
-    known = git('rev-parse', *(f'{sha}:{WORKFLOWS}' for sha in (parents[0], *since))).splitlines()
-    if git('rev-parse', f'{commit}:{WORKFLOWS}') not in known:
-        raise Refused(f"{commit} has workflows that main never had since {parents[0]}")
-    rest = ('--no-renames', parents[0], commit, '--', ':/', f':(top,exclude){WORKFLOWS}')
-    names = git('diff', '--name-only', *rest).splitlines()
-    modes = git('diff', '--summary', *rest)
-    lines = [line for line in git('diff', '--unified=0', '--no-color', '--no-ext-diff', *rest).splitlines()
-             if line.startswith(('+', '-')) and not line.startswith(('+++ ', '--- '))]
-    version = {sign: cargo_version(git('show', f'{side}:Cargo.toml')) for sign, side in (('-', parents[0]), ('+', commit))}
-    major, minor, patch, _ = key('v' + version['-'])
-    found = [VERSION_LINE.fullmatch(line) for line in lines]
-    if (modes or not lines or not set(names) <= set(VERSIONED) or not all(line and line[2] == version[line[1]] for line in found)
-            or not re.fullmatch(rf'{major}\.{minor}\.{patch + 1}-beta\.\d+', version['+'])):
-        raise Refused(f"{commit} changes more than main's version to the next beta's")
+    workflows = git('rev-parse', f'{commit}:{WORKFLOWS}')
+    if workflows not in git('rev-parse', *(f'{sha}:{WORKFLOWS}' for sha in (parents[0], *since))).splitlines():
+        raise Refused(f'{commit} has workflows that main never had since {parents[0]}')
+    major, minor, patch, _ = key('v' + cargo_version(git('show', f'{parents[0]}:Cargo.toml')))
+    version = cargo_version(git('show', f'{commit}:Cargo.toml'))
+    if (not re.fullmatch(rf'{major}\.{minor}\.{patch + 1}-beta\.\d+', version)
+            or git('rev-parse', f'{commit}^{{tree}}') != version_tree(parents[0], version, workflows)):
+        raise Refused(f"{commit} is not main's {parents[0]} with nothing but the next beta's version")
     return parents[0]
-
-
-def version_commit(commit, version):
-    """A commit on top of main's that only sets the version, so that the programs, packages and drivers bear it and the
-    beta's tag holds exactly what was built. bump.py makes it, as for a full release. Its workflows are main's newest."""
-    git('fetch', '--quiet', 'origin', 'main')
-    with tempfile.TemporaryDirectory() as folder:
-        tree = pathlib.Path(folder) / 'tree'
-        git('worktree', 'add', '--quiet', '--detach', str(tree), commit)
-        try:
-            subprocess.run([sys.executable, str(tree / 'rust/release/bump.py'), version], check=True, cwd=tree, stdout=subprocess.DEVNULL)
-            git('add', *VERSIONED, tree=tree)
-            git('rm', '-rq', '--cached', WORKFLOWS, tree=tree)
-            git('read-tree', f'--prefix={WORKFLOWS}/', f'origin/main:{WORKFLOWS}', tree=tree)
-            made = git('commit-tree', git('write-tree', tree=tree), '-p', commit, '-m',
-                       f'{ONLY_VERSION.format(version)}, on top of {commit[:10]}')
-        finally:
-            git('worktree', 'remove', '--force', str(tree))
-    if verify(made) != commit:
-        raise Refused(f'{made} is not on top of {commit}')
-    return made
 
 
 def plan(file, rehearse):
@@ -228,6 +226,9 @@ def plan(file, rehearse):
         return none(f'the release of {version} is under way')
     if not (commit := green(full)):
         return none(f'main has no green commit since {full}')
+    # The jobs after the login run the beta's own commit's scripts.
+    if not git('grep', '-l', '^def ready(', commit, '--', 'rust/release', ok=(0, 1)):
+        return none(f'{commit} is older than the daily beta itself')
     previous = last if last and key(last) > key(full) else full
     lines = [] if contains(previous, commit) else changes(previous, commit)
     if not lines and not rehearse:
@@ -244,18 +245,17 @@ def plan(file, rehearse):
     output(go=True, version=tag[1:], tag=tag, commit=made)
 
 
-def last_login():
-    """How the newest login to the signing account ended, in either repository."""
-    found = []
-    for repository, workflow in LOGIN_STEPS:
-        for run in api(f'actions/workflows/{workflow}/runs', '.workflow_runs[] | .id | tojson', repository)[:20]:
-            steps = api(f'actions/runs/{run}/jobs?filter=all',
-                        f'.jobs[] | .html_url as $url | .steps[]? | select(.name == "{LOGIN}" and .conclusion != null and .conclusion != "skipped") '
-                        '| {at: .completed_at, conclusion, url: $url} | tojson', repository)
-            if steps:
-                found.append(max(steps, key=lambda step: step['at']))
-                break
-    return max(found, key=lambda step: step['at'], default=None)
+def tagged(tag):
+    """What a tag points at, in a list that is empty without the tag."""
+    return api(f'git/matching-refs/tags/{tag}', f'.[] | select(.ref == "refs/tags/{tag}") | .object.sha | tojson')
+
+
+def ready(tag, commit):
+    if (at := tagged(tag)) != [commit]:
+        raise Refused(f'the tag {tag} is {f"at {at[0]}" if at else "gone"}, not at {commit}: start a new beta instead of running this one again')
+    full = newest(releases(), beta=False)
+    if not full or key(tag) <= key(full):
+        raise Refused(f'{tag} is not newer than the full release {full}')
 
 
 def quiet(minutes=180):
@@ -269,10 +269,8 @@ def quiet(minutes=180):
                 raise
             print(reason, flush=True)
             time.sleep(180)
-    login = last_login()
-    if login and login['conclusion'] != 'success':
-        raise Refused(f'the last login to the signing account ended with {login["conclusion"]} ({login["url"]}). Wrong codes lock it, so none '
-                      'is sent before somebody looked at it. A Signing check without keep that ends green clears this')
+    if why := signing_logins.refusal():
+        raise Refused(why)
     if version := under_way(newest(releases(), beta=False)):
         print(f'::notice::the release of {version} began meanwhile: the beta gives way')
         return output(go=False)
@@ -318,7 +316,7 @@ def clean(run, tag, minutes=60):
         raise Refused(f'{tag} is published, so nothing of it is deleted')
     for one in made:
         send('DELETE', f'releases/{one["id"]}')
-    if api(f'git/matching-refs/tags/{tag}', f'.[] | select(.ref == "refs/tags/{tag}") | .ref | tojson'):
+    if tagged(tag):
         send('DELETE', f'git/refs/tags/{tag}')
         print(f'::notice::deleted the tag {tag} of a beta that was not published')
     end = time.monotonic() + minutes * 60
@@ -326,10 +324,16 @@ def clean(run, tag, minutes=60):
         if time.monotonic() > end:
             raise Refused(f'Signing check {busy[0]} is still not done. Signed files named {signed_files.KEPT}{run} must be deleted by hand')
         time.sleep(30)
-    for files in signed_files.kept([{'id': run}], green=False) + signed_files.artifacts(run, TAKEN):
+    forget([{'id': run}])
+
+
+def forget(betas, dry_run=False):
+    """Deletes the signed files kept of these runs of beta.yml. A published beta's are in its release."""
+    for files in signed_files.kept(betas, green=False) + [files for made in betas for files in signed_files.artifacts(made['id'], TAKEN)]:
         if not files['expired']:
-            send('DELETE', f'actions/artifacts/{files["id"]}')
-            print(f'::notice::deleted the signed files {files["id"]} of a beta that was not published')
+            if not dry_run:
+                send('DELETE', f'actions/artifacts/{files["id"]}')
+            print(f'{"would delete" if dry_run else "deleted"} the signed files {files["id"]}, kept by run {files["run"]}')
 
 
 def outdated(every):
@@ -344,21 +348,31 @@ def outdated(every):
             yield made
 
 
-def stray(every):
-    """The tags beta.yml pushed for betas that have no release, not even a draft."""
-    for tag in set(git('tag', '--list', 'v*-beta.*').splitlines()) - {made['tag'] for made in every}:
-        if key(tag) and git('log', '-1', '--format=%s', tag).startswith(ONLY_VERSION.format(tag[1:])):
-            yield {'id': None, 'tag': tag}
+def left(every, tags):
+    """What beta.yml's token made for betas that were never published: drafts, and tags without even a draft."""
+    betas = {tag for tag in tags if key(tag) and '-' in tag}
+    ours = {tag for tag in betas if git('log', '-1', '--format=%s', tag).startswith(ONLY_VERSION.format(tag[1:]))}
+    for made in every:
+        if made['draft'] and made['bot'] and key(made['tag']) and '-' in made['tag'] and made['tag'] not in betas - ours:
+            yield made
+    for tag in ours - {made['tag'] for made in every}:
+        yield {'id': None, 'tag': tag}
 
 
 def prune(dry_run):
-    every = releases()
-    for made in [*outdated(every), *stray(every)]:
+    """Only beta.yml runs this, one run at a time, so no other beta is under way."""
+    every, tags = releases(), set(git('tag', '--list').splitlines())
+    for made in [*outdated(every), *left(every, tags)]:
         if not dry_run:
             if made['id']:
                 send('DELETE', f'releases/{made["id"]}')
-            send('DELETE', f'git/refs/tags/{made["tag"]}')
+            if made['tag'] in tags:
+                send('DELETE', f'git/refs/tags/{made["tag"]}')
+        tags.discard(made['tag'])
         print(f'{"would delete" if dry_run else "deleted"} {made["tag"]}')
+    # Kept files expire after seven days, and there is one run a day.
+    runs = api(f'actions/workflows/{signed_files.BETA}/runs', '.workflow_runs[] | select(.status == "completed") | {id} | tojson')
+    forget(runs[:15], dry_run)
 
 
 def main(arguments=None):
@@ -368,6 +382,9 @@ def main(arguments=None):
     command.add_argument('--notes', type=pathlib.Path, required=True)
     command.add_argument('--rehearse', action='store_true')
     commands.add_parser('verify').add_argument('commit')
+    command = commands.add_parser('ready')
+    command.add_argument('tag')
+    command.add_argument('commit')
     commands.add_parser('quiet')
     command = commands.add_parser('start')
     command.add_argument('workflow')
@@ -385,6 +402,8 @@ def main(arguments=None):
             plan(args.notes, args.rehearse)
         elif args.what == 'verify':
             print(f'{args.commit}: {verify(args.commit)} of main')
+        elif args.what == 'ready':
+            ready(args.tag, args.commit)
         elif args.what == 'quiet':
             quiet()
         elif args.what == 'start':

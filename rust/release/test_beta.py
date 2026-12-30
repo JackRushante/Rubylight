@@ -1,5 +1,5 @@
 import base64, contextlib, io, json, os, pathlib, re, shutil, subprocess, tempfile, tomllib, unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import yaml
 import beta, signed_files
 
@@ -8,8 +8,8 @@ FULL = '9.8.0'
 FLOWS = ROOT / '.github/workflows'
 
 
-def release(tag, pre=None, draft=False, number=1):
-    return {'id': number, 'tag': tag, 'draft': draft, 'pre': '-' in tag if pre is None else pre}
+def release(tag, pre=None, draft=False, number=1, bot=True):
+    return {'id': number, 'bot': bot, 'tag': tag, 'draft': draft, 'pre': '-' in tag if pre is None else pre}
 
 
 def flow(name):
@@ -29,7 +29,7 @@ class Repository(unittest.TestCase):
         work = base / 'work'
         members = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))['workspace']['members']
         for name in (*beta.VERSIONED, *(f'{member}/Cargo.toml' for member in members), 'README.md', 'docs/README.md', 'docs/getting-started.md', 'rust/README.md', 'rust/RELEASE_NOTES.md',
-                     'rust/release/bump.py', 'rust/release/fragments.py', 'rust/release/notes.d/README.md',
+                     'rust/release/beta.py', 'rust/release/bump.py', 'rust/release/fragments.py', 'rust/release/notes.d/README.md',
                      '.github/workflows/beta.yml', '.github/workflows/nightjar-mirror.yml'):
             (work / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, work / name)
@@ -148,13 +148,37 @@ class Plan(Repository):
                 self.assertIn(why, said)
         self.assertEqual(self.tags(), {f'v{FULL}'})
 
-    def test_a_tag_left_without_a_release_goes_but_only_our_own(self):
+    def test_what_a_stopped_beta_left_goes_but_only_our_own(self):
         main = self.commit('A change')
         self.plan([release(f'v{FULL}')], main)
+        self.plan([release(f'v{FULL}'), release('v9.8.1-beta.1', draft=True)], main)
         self.git('fetch', '-q', '--tags', 'origin')
         self.git('tag', 'v9.9.0-beta.1', main)
-        self.assertEqual([made['tag'] for made in beta.stray([release(f'v{FULL}')])], ['v9.8.1-beta.1'])
-        self.assertEqual(list(beta.stray([release('v9.8.1-beta.1', draft=True)])), [])
+        self.assertEqual(self.tags(), {f'v{FULL}', 'v9.8.1-beta.1', 'v9.8.1-beta.2'})
+        # beta.1 has a draft, beta.2 only its tag, beta.3 only a draft. 9.9.0-beta.1 was tagged by hand.
+        every = [release(f'v{FULL}'), release('v9.8.1-beta.1', draft=True, number=11), release('v9.8.1-beta.3', draft=True, number=13),
+                 release('v9.9.0-beta.1', draft=True, number=14), release('v9.8.1-beta.4', draft=True, number=15, bot=False),
+                 release('v9.9.0', draft=True, number=16)]
+        files = [{'id': 7, 'run': 70, 'expired': False}, {'id': 8, 'run': 70, 'expired': True}]
+        for more, expected in (['--dry-run'], []), ([], [
+                ('DELETE', 'actions/artifacts/7'), ('DELETE', 'actions/artifacts/9'), ('DELETE', 'git/refs/tags/v9.8.1-beta.1'),
+                ('DELETE', 'git/refs/tags/v9.8.1-beta.2'), ('DELETE', 'releases/11'), ('DELETE', 'releases/13')]):
+            sent = []
+            with (patch.object(beta, 'releases', lambda: every), patch.object(beta, 'send', lambda *call: sent.append(call)),
+                  patch.object(beta, 'api', lambda path, _: [{'id': 5}] if path == 'actions/workflows/beta.yml/runs' else self.fail(path)),
+                  patch.object(signed_files, 'kept', lambda betas, green: files if (betas, green) == ([{'id': 5}], False) else self.fail(betas)),
+                  patch.object(signed_files, 'artifacts', lambda run, name: [{'id': 9, 'run': run, 'expired': False}]),
+                  contextlib.redirect_stdout(io.StringIO())):
+                self.assertEqual(beta.main(['prune', *more]), 0)
+            self.assertEqual(sorted(sent), expected)
+
+    def test_a_commit_older_than_the_daily_beta_is_not_taken(self):
+        # The jobs after the login run that commit's scripts.
+        self.git('rm', '-q', 'rust/release/beta.py')
+        values, said, _ = self.plan([release(f'v{FULL}')], self.commit('A change'), '--rehearse')
+        self.assertEqual(values, {'go': 'false'})
+        self.assertIn('older than the daily beta itself', said)
+        self.assertEqual(self.tags(), {f'v{FULL}'})
 
     def test_main_bears_a_version_without_a_release(self):
         content = json.dumps(base64.b64encode(b'[workspace.package]\nversion = "9.9.0"\n').decode())
@@ -176,8 +200,12 @@ class Plan(Repository):
               patch.object(signed_files, 'runs', lambda *_, commit, green: iter(tools.get(commit, [])))):
             red = ()
             self.assertEqual(beta.green(f'v{FULL}'), new)
-            tools[new] = [{'id': 1, 'conclusion': 'failure'}]
-            self.assertEqual(beta.green(f'v{FULL}'), old)
+            # Cancelled or still going proves nothing either.
+            for ended in ('failure', 'cancelled', 'skipped', None):
+                tools[new] = [{'id': 1, 'conclusion': ended}]
+                self.assertEqual(beta.green(f'v{FULL}'), old, ended)
+            tools[new] = [{'id': 1, 'conclusion': 'success'}]
+            self.assertEqual(beta.green(f'v{FULL}'), new)
             tools.clear()
             red = (new,)
             self.assertEqual(beta.green(f'v{FULL}'), old)
@@ -218,7 +246,7 @@ class Verify(Repository):
                 (self.work / name).write_text(text, encoding='utf-8', newline='\n')
                 self.git('add', '-A')
                 self.git('commit', '-q', '--amend', '-m', 'changed')
-                self.refused(self.git('rev-parse', 'HEAD'), "changes more than main's version|workflows that main never had")
+                self.refused(self.git('rev-parse', 'HEAD'), "nothing but the next beta's version|workflows that main never had")
 
 
 class Words(unittest.TestCase):
@@ -250,13 +278,6 @@ class Words(unittest.TestCase):
         with patch.object(beta, 'contains', lambda newer, older: (newer, older) == ('v9.8.1-beta.2', 'v9.8.1-rc.5')):
             self.assertEqual([made['tag'] for made in beta.outdated(every)], ['v9.8.0-beta.9', 'v9.7.1-beta.1', 'v9.8.1-rc.5'])
             self.assertEqual(list(beta.outdated([release('v9.8.1-rc.5')])), [])
-            for more, sent in ((['--dry-run'], []), ([], [('DELETE', 'releases/7'), ('DELETE', 'git/refs/tags/v9.8.0-beta.9')])):
-                calls = []
-                with (patch.object(beta, 'releases', lambda: [release(f'v{FULL}'), release('v9.8.0-beta.9', number=7)]),
-                      patch.object(beta, 'stray', lambda every: []),
-                      patch.object(beta, 'send', lambda *call: calls.append(call)), contextlib.redirect_stdout(io.StringIO())):
-                    self.assertEqual(beta.main(['prune', *more]), 0)
-                self.assertEqual(calls, sent)
 
 
 class Runs(unittest.TestCase):
@@ -270,44 +291,59 @@ class Runs(unittest.TestCase):
             code = beta.main(list(arguments))
         return code, out.getvalue() + err.getvalue()
 
-    def quiet(self, busy=0, login='success', under_way=None):
+    def quiet(self, busy=0, refusal=None, under_way=None):
         answers = [beta.Refused('never two logins at once')] * busy + [None]
         with patch.object(signed_files, 'others', side_effect=answers) as others:
-            code, said = self.call('quiet', last_login=lambda: login and {'conclusion': login, 'url': 'there'}, releases=lambda: [],
+            code, said = self.call('quiet', signing_logins=type('Logins', (), {'refusal': lambda: refusal}), releases=lambda: [],
                                    under_way=lambda full: under_way)
         self.assertEqual(others.call_count, busy + 1)
         return code, said
 
     def test_signing_waits_for_the_other_logins(self):
         self.assertEqual(self.quiet(busy=3)[0], 0)
-        self.assertTrue(self.quiet(login=None)[1].endswith('go=true\n'))
+        self.assertTrue(self.quiet()[1].endswith('go=true\n'))
         with patch.object(signed_files, 'others', side_effect=beta.Refused('never two logins at once')):
             self.assertEqual(self.call('quiet', time=type('Clock', (), {'monotonic': iter([0, 99999]).__next__, 'sleep': None}))[0], 1)
 
     def test_no_login_follows_a_refused_one_and_none_goes_before_a_release(self):
-        for ended in ('failure', 'cancelled', 'timed_out'):
-            code, said = self.quiet(login=ended)
-            self.assertEqual(code, 1)
-            self.assertIn(f'ended with {ended} (there)', said)
-            self.assertNotIn('go=', said)
+        code, said = self.quiet(refusal='the login there ended with failure')
+        self.assertEqual(code, 1)
+        self.assertIn('the login there ended with failure', said)
+        self.assertNotIn('go=', said)
         code, said = self.quiet(under_way='9.9.0')
         self.assertEqual((code, said.splitlines()[-1]), (0, 'go=false'))
 
-    def test_the_newest_login_of_either_repository_counts(self):
-        steps = {(None, 11): [], (None, 10): [{'at': '2026-01-02', 'conclusion': 'success', 'url': 'a'}],
-                 ('RamazanKara/nightjar', 20): [{'at': '2026-01-03', 'conclusion': 'failure', 'url': 'b'}]}
+    def test_every_kept_signing_asks_for_failed_logins_right_before_its_own(self):
+        for workflow, job, script, condition in (
+                ('.github/workflows/signing-check.yml', 'sign', 'client/scripts/signing_logins.py', 'inputs.keep'),
+                ('client/.github/workflows/release.yml', 'sign-windows', 'scripts/signing_logins.py', "${{ env.SIGN == 'true' }}")):
+            made = yaml.safe_load((ROOT / workflow).read_text(encoding='utf-8'))['jobs'][job]
+            steps = made['steps']
+            at = [step.get('name') for step in steps].index(beta.signing_logins.STEP)
+            before, others = steps[at - 1], steps[at - 2]
+            self.assertEqual((before['run'], before['if']), (f'python {script}', condition), workflow)
+            self.assertRegex(others['name'], 'No (other )?login .*under way')
+            self.assertNotIn('continue-on-error', before)
+            self.assertIn('GH_TOKEN', {**made.get('env', {}), **before.get('env', {})})
+            self.assertEqual(sum(step.get('name') == beta.signing_logins.STEP or 'certum-login' in step.get('run', '') for step in steps), 1)
 
-        def api(path, pick, repository=None):
-            if path.endswith('/runs'):
-                return [11, 10] if repository is None else [20]
-            self.assertIn(f'"{beta.LOGIN}"', pick)
-            return steps[repository, int(re.search(r'runs/(\d+)/jobs', path)[1])]
-        with patch.object(beta, 'api', api):
-            self.assertEqual(beta.last_login()['url'], 'b')
-            steps[None, 11] = [{'at': '2026-01-04', 'conclusion': 'success', 'url': 'c'}]
-            self.assertEqual(beta.last_login()['url'], 'c')
-        for workflow in ('.github/workflows/signing-check.yml', 'client/.github/workflows/release.yml'):
-            self.assertIn(f'- name: {beta.LOGIN}\n', (ROOT / workflow).read_text(encoding='utf-8'))
+    def test_a_beta_needs_its_tag_and_to_be_the_newest(self):
+        def ready(at='c' * 40, *more):
+            def api(path, pick):
+                self.assertEqual(path, 'git/matching-refs/tags/v9.8.1-beta.1')
+                return [at] if at else []
+            return self.call('ready', 'v9.8.1-beta.1', 'c' * 40, api=api, releases=lambda: [release(tag) for tag in (f'v{FULL}', *more)])
+        self.assertEqual(ready(), (0, ''))
+        self.assertEqual(ready('c' * 40, 'v9.7.9')[0], 0)
+        self.assertIn('is gone', ready(None)[1])
+        self.assertIn('is at ' + 'd' * 40, ready('d' * 40)[1])
+        for newer in ('v9.8.1', 'v9.8.2', 'v9.9.0', 'v10.0.0'):
+            code, said = ready('c' * 40, newer)
+            self.assertEqual(code, 1)
+            self.assertIn(f'not newer than the full release {newer}', said)
+        # No answer is no yes.
+        with self.assertRaises(RuntimeError):
+            self.call('ready', 'v9.8.1-beta.1', 'c' * 40, api=lambda *_: ['c' * 40], releases=Mock(side_effect=RuntimeError))
 
     def test_a_started_run_is_followed_to_its_end(self):
         sent = []
@@ -333,15 +369,15 @@ class Runs(unittest.TestCase):
 
     def test_signed_files_nobody_published_are_deleted_once_no_signing_is_under_way(self):
         busy, sent = iter([[9], [9], []]), []
-        files = [{'id': 1, 'expired': False}, {'id': 2, 'expired': True}]
+        files = [{'id': 1, 'run': 6, 'expired': False}, {'id': 2, 'run': 6, 'expired': True}]
 
         def kept(every, green):
             self.assertEqual((every, green, next(busy, 'asked to the end')), ([{'id': 5}], False, 'asked to the end'))
             return files
-        with patch.object(signed_files, 'kept', kept), patch.object(signed_files, 'artifacts', lambda run, name: [{'id': 3, 'expired': False}]):
+        with patch.object(signed_files, 'kept', kept), patch.object(signed_files, 'artifacts', lambda run, name: [{'id': 3, 'run': run, 'expired': False}]):
             self.assertEqual(self.call('clean', '5', 'v9.8.1-beta.1', send=lambda *call: sent.append(call),
                                        releases=lambda: [release('v9.8.1-beta.1', draft=True, number=4), release('v9.8.1-beta.2')],
-                                       api=lambda path, _: ['a'] if 'matching-refs' in path else next(busy))[0], 0)
+                                       api=lambda path, _: ['c'] if 'matching-refs' in path else next(busy))[0], 0)
         self.assertEqual(sent, [('DELETE', 'releases/4'), ('DELETE', 'git/refs/tags/v9.8.1-beta.1'),
                                 ('DELETE', 'actions/artifacts/1'), ('DELETE', 'actions/artifacts/3')])
 
@@ -369,6 +405,11 @@ class Workflow(unittest.TestCase):
         self.assertEqual(text.count('gh release create'), 1)
         publish = jobs['publish']['steps'][-1]['run']
         self.assertIn('--prerelease --latest=false', publish)
+        # Also in a run whose failed jobs are run again after its tag was deleted.
+        ask = 'python3 rust/release/beta.py ready "$TAG" "$COMMIT"'
+        self.assertLess(publish.index(ask), publish.index('gh release create'))
+        steps = [step.get('run', '') for step in jobs['sign']['steps']]
+        self.assertLess(steps.index(ask), next(n for n, step in enumerate(steps) if 'beta.py quiet' in step))
         self.assertNotIn('continue-on-error', text)
         self.assertEqual(jobs['clean']['if'], "${{ always() && needs.plan.outputs.go == 'true' "
                                               "&& needs.publish.result != 'success' }}")
@@ -402,7 +443,7 @@ class Workflow(unittest.TestCase):
         events, _, text = flow('signing-check.yml')
         self.assertIn('beta_run', events['workflow_dispatch']['inputs'])
         self.assertIn("if ($env:BETA_RUN) { '--beta', $env:BETA_RUN }", text)
-        self.assertLess(text.index("-ne ($version -match '-beta\\.\\d+$')"), text.index(f'- name: {beta.LOGIN}'))
+        self.assertLess(text.index("-ne ($version -match '-beta\\.\\d+$')"), text.index(f'- name: {beta.signing_logins.STEP}'))
         events, jobs, _ = flow('macos-host.yml')
         self.assertIn('commit', events['workflow_dispatch']['inputs'])
         steps = jobs['package']['steps']
