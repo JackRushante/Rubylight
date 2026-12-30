@@ -81,6 +81,10 @@ jobs:
           if (!(Test-Path "$kits\bin\*\x86\Inf2Cat.exe")) { throw 'Inf2Cat is still missing after installing the Windows Driver Kit' }
       - name: No other login under way
         run: python rust/release/signed_files.py others
+      # Without keep a run is the maintainer's way to clear a failed login, so that kind doesn't ask.
+      - name: No failed login that nobody cleared
+        if: inputs.keep
+        run: python client/scripts/signing_logins.py
       - name: Log in to SimplySign
         env:
           CERTUM_USERNAME: ${{ secrets.CERTUM_USERNAME }}
