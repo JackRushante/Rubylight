@@ -544,6 +544,7 @@ fn handle_connect(
         // metadata) goes out with the client's first datagram rather than
         // up to an outage later (client/protocol/vendor/rusty_enet).
         peer.set_resend_after_silence(true);
+        peer.set_bulk_channel(rubylight_protocol::control::BULK_CHANNEL);
         // 8 Hz ENet pings (125 ms instead of ENet's 500 ms default) cut the
         // alpha=1/8 smoothed-RTT reaction lag from ~4 s to ~1 s so stock
         // Moonlight clients without Nightjar's periodic timing probes still
@@ -834,24 +835,13 @@ fn poll_peer(
             .insert(&p.id, &s.launch.key, address);
         p.roaming = true;
     }
-    if !p.input_released && p.seen.elapsed() >= Duration::from_secs(1) {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(fixture) = h.reconnect_fixture() {
-            fixture.input_releases.fetch_add(1, Ordering::Release);
-        }
-        if let Some(injector) = &mut p.injector {
-            injector.release_all();
-        }
-        if let Some(player) = &p.coop {
-            player.release_all();
-        }
-        p.let_go();
-        p.monitor_switch.reset();
-        p.input_released = true;
+    if !p.guest_blocked && !p.input_released && p.seen.elapsed() >= Duration::from_secs(1) {
+        super::input::release_input(h, p, false);
     }
     tick_and_send_qos(host, peer_id, p, &s, poll_feedback);
     send_extension_updates(h, control_wake, host, peer_id, p, &s);
     super::quick_suspend::send(h, control_wake, host, peer_id, p, &s);
+    super::guests::send(h, host, peer_id, p, &s);
     super::launch_curtain::send(h, host, peer_id, p, &s);
     send_clipboard_and_focus_updates(h, host, peer_id, p, &s);
     send_cursor_updates(control_wake, host, peer_id, p, &s);
@@ -879,7 +869,7 @@ fn poll_peer(
         && !p.was_suspended
         && let Some(i) = &mut p.injector
     {
-        i.release_all();
+        i.revoke_all();
         p.let_go();
         p.monitor_switch.reset();
     }

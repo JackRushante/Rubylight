@@ -150,7 +150,13 @@ fn start_received(
     // and the client is the device's second screen (`as_requested`), which every session rule
     // treats as a device of its own, so it neither replaces the first screen's stream nor shares
     // its display. Only a launch of a paired, authorized device gets there.
-    let joins_running = control.is_none() && !resume && names_game(&h, requested, active.as_ref());
+    let names_running = |game: Option<&remote::Game>| {
+        control.is_none()
+            && game.is_some_and(|game| {
+                game.app.id == launch_steps::launch_target(&h, &args, requested)
+            })
+    };
+    let joins_running = !resume && names_running(active.as_ref());
     let mut invited_view = false;
     let mut guest_view_only = false;
     let authorized = validate_launch_client(&h, &connection, control, resume).or_else(|error| {
@@ -245,18 +251,26 @@ fn start_received(
         let active_now = remote_game(&h);
         let joins_game = resume
             || matches!(control, Some(Control::Resume | Control::RunningGame))
-            || (control.is_none() && names_game(&h, requested, active_now.as_ref()));
-        let guest = match h.device_guests.gate(
-            &h,
-            &crate::multiclient::Join {
-                client: &client,
-                joins_game,
-                plain,
-            },
+            || names_running(active_now.as_ref());
+        // These two tiles only disconnect the caller's own peripheral session.
+        let guest = if matches!(
+            control,
+            Some(Control::DisconnectMonitor | Control::DisconnectInput)
         ) {
-            Ok(crate::multiclient::Gate::Guest { id, .. }) => Some(id),
-            Ok(crate::multiclient::Gate::NotGuest) => None,
-            Err(refusal) => return refuse_guest(refusal),
+            None
+        } else {
+            match h.device_guests.gate(
+                &h,
+                &crate::multiclient::Join {
+                    client: &client,
+                    joins_game,
+                    plain,
+                },
+            ) {
+                Ok(crate::multiclient::Gate::Guest { id, .. }) => Some(id),
+                Ok(crate::multiclient::Gate::NotGuest) => None,
+                Err(refusal) => return refuse_guest(refusal),
+            }
         };
         // The device's earlier launch that still prepares is given up for this one, as its
         // queued launch is (`Sessions::supersede`), rather than waited for.
@@ -266,7 +280,7 @@ fn start_received(
         let transition = h.launch_transition.lock().unwrap();
         let joins_now = resume
             || matches!(control, Some(Control::Resume | Control::RunningGame))
-            || (control.is_none() && names_game(&h, requested, remote_game(&h).as_ref()));
+            || names_running(remote_game(&h).as_ref());
         if guest.is_none() && plain && joins_now && h.device_guests.requires_guest_gate(&h, &client)
         {
             drop(transition);
@@ -293,7 +307,7 @@ fn start_received(
         invited_view,
         client.allows(butterpollo_session::state::LAUNCH_APPS),
         guest.is_some(),
-        h.app_id_now(requested),
+        launch_steps::launch_target(&h, &args, requested),
         running_app_id,
     ) {
         tracing::warn!(
@@ -321,10 +335,12 @@ fn start_received(
             Some("The game changed before it could be closed.".into()),
         );
     }
+    h.auto_rate.cancel_idle();
     let mut turn = Some(Turn {
         _started: h.launch_started(&client.uuid),
         _transition: transition,
     });
+    let own_gpu = crate::stream::first_picture::OwnGpu::before();
     // Whatever refuses this launch below, a press of Continue here it was for ends with it.
     let attempt = crate::continue_here::Attempt::new(
         &h,
@@ -374,6 +390,30 @@ fn start_received(
         },
     );
     let resume = effective_resume(resume, invited_view, control, owner, guest.is_some());
+    // Stock clients can omit mode on /resume. The fallback (usually 1080p)
+    // cannot acquire a still-live Mac virtual display of a different size.
+    #[cfg(target_os = "macos")]
+    let args = {
+        let mut args = args;
+        if resume && !args.contains_key("mode") {
+            let display = h
+                .app_display
+                .lock()
+                .unwrap()
+                .get(&client.uuid)
+                .and_then(|(lease, _)| lease.display_identity().map(str::to_owned));
+            if let Some((width, height, mhz)) = display
+                .as_deref()
+                .and_then(butterpollo_win_display::display::joinable_mode)
+            {
+                args.insert(
+                    "mode".into(),
+                    format!("{width}x{height}x{}.{:03}", mhz / 1000, mhz % 1000),
+                );
+            }
+        }
+        args
+    };
     let result = (|| -> Result<Started> {
         if let Some(id) = guest
             && !h.device_guests.guest_live(&h, id)
@@ -388,6 +428,16 @@ fn start_received(
         let (role, app, app_id, coop) = timed("app lookup", || {
             resolve_launch_app(&h, &args, &client, requested, control, owner, resume)
         })?;
+        // A library reload inside resolve_launch_app can change the target
+        // after admission. Never turn that change into an unapproved join.
+        if guest.is_none()
+            && plain
+            && role == Role::Stream
+            && names_game(&h, app_id, remote_game(&h).as_ref())
+            && h.device_guests.requires_guest_gate(&h, &client)
+        {
+            return Err(still_closing(&h));
+        }
         if role != Role::InputOnly {
             timed("codec wait", || {
                 h.wait_for_startup_codecs_blocking(STARTUP_CODEC_WAIT)
@@ -478,14 +528,21 @@ fn start_received(
             return Err(LaunchFailure(lost.status(), lost.message()).into());
         }
         let url = rtsp_url(scheme, connection.local.ip(), rtsp_port);
-        Ok(started(&h, &launch, control, reply, url))
+        let mut response = started(&h, &launch, control, reply, url);
+        if !resume
+            && control.is_none()
+            && !joins_running
+            && !connection.second_screen
+            && !args.contains_key("rlPauseAndPlay")
+        {
+            response.auto_rate = crate::auto_rate::launch(&h, &connection, &launch, &args);
+        }
+        Ok(response)
     })();
     if result.is_ok() {
         attempt.succeeded();
-    } else if turn.is_some() {
-        // No stream follows that would take them. Without the turn they
-        // belong to a later launch.
-        butterpollo_win_graphics::capture::prepared::release();
+    } else {
+        own_gpu.failed(turn.is_some());
     }
     timing.0.mark("reply");
     tracing::info!(
@@ -528,7 +585,7 @@ struct Turn<'a> {
 fn launch_back_half(
     h: &Shared,
     args: &Args,
-    mut launch: Launch,
+    launch: Launch,
     app: Option<App>,
     coop: Option<crate::nucleus::CoopApp>,
     resume: bool,
@@ -580,6 +637,8 @@ fn launch_back_half(
         app.as_ref(),
         !resume && owner == remote::Owner::None && !private && coop.is_none(),
     )?;
+    // On an error drop the second display before the switch restores the first.
+    let mut launch = launch;
     // Before anything of this launch reaches Windows as input.
     h.steam_account.launching();
     // Select before supersede, display preparation, controller parking
@@ -714,6 +773,7 @@ fn launch_back_half(
             );
             let instances = crate::stream::instance_routes(h, &config, on_pc);
             let size = launch_size(args, &config)?;
+            h.privacy_curtain.before_app(h, &launch, &config)?;
             let seat = h.nucleus.admit(crate::nucleus::Admission {
                 launch: &id,
                 client: &launch.client,
@@ -755,6 +815,17 @@ fn launch_back_half(
         .preparing
         .store(true, std::sync::atomic::Ordering::Release);
     let preparing = Preparing(launch.preparing.clone());
+    #[cfg(target_os = "linux")]
+    let command_output = if role == Role::Stream
+        && launch.nucleus.is_none()
+        && !launch.is_guest_room()
+        && !crate::gamescope::held(&launch)
+        && let Some(app) = &app
+    {
+        crate::display_session::command_output(h, &mut launch, app, resume)?
+    } else {
+        None
+    };
     let canceled = {
         let paired = required_permission.map(|_| h.paired.read().unwrap());
         let mut sessions = h.sessions.lock().unwrap();
@@ -764,14 +835,21 @@ fn launch_back_half(
         sessions.queue(launch.clone())?
     };
     drop(canceled);
-    // Snapshot the user's pre-stream audio defaults BEFORE display preparation can
-    // turn off physical HDMI/DP monitors in exclusive virtual-display mode and cause
-    // Windows to fall back to Steam Streaming Speakers (#217).
-    let pre_display_audio = if role != Role::InputOnly {
-        butterpollo_win_io::audio_route::snapshot_before_display(&h.directory)
-    } else {
-        None
-    };
+    #[cfg(target_os = "linux")]
+    let after_commands = command_output.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let after_commands = false;
+    // Windows takes this only once the layout is known. Linux saves the endpoints
+    // even for a window stream, before its audio routing can change them.
+    let pre_display_audio = std::sync::OnceLock::new();
+    #[cfg(not(windows))]
+    if role != Role::InputOnly {
+        pre_display_audio
+            .get_or_init(|| butterpollo_win_io::audio_route::snapshot_before_display(&h.directory));
+    }
+    if let Some(switch) = &switch {
+        switch.prepare_stream(h);
+    }
     if role != Role::InputOnly {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(fixture) = h.reconnect_fixture() {
@@ -780,9 +858,9 @@ fn launch_back_half(
             fixture.prepare_monitor(h, &launch, output.as_deref());
             fixture.launch_outputs.lock().unwrap().push(output);
         }
-        if launch.preparation.lock().unwrap().is_none() {
+        if !after_commands && launch.preparation.lock().unwrap().is_none() {
             let prepared = timed("display preparation", || {
-                prepare_launch_display(h, args, &launch)
+                prepare_launch_display(h, args, &launch, &pre_display_audio)
             });
             match prepared {
                 Ok(prepared) => *launch.preparation.lock().unwrap() = Some(Box::new(prepared)),
@@ -795,12 +873,23 @@ fn launch_back_half(
         }
     }
     // The rest of the launch and the client's handshake need no GPU: open it meanwhile.
-    let gpu = if role != Role::InputOnly
+    let gpu = if !after_commands
+        && role != Role::InputOnly
         && launch.nucleus.is_none()
         && !crate::gamescope::held(&launch)
     {
         let hdr = args.get("hdrMode").is_some_and(|v| v == "1");
-        crate::stream::first_picture::prepare_gpu(h, &launch, hdr)
+        crate::stream::first_picture::prepare_gpu(
+            h,
+            &launch,
+            hdr,
+            #[cfg(windows)]
+            app.as_ref().is_none_or(|app| {
+                app.name.eq_ignore_ascii_case("Desktop")
+                    && !app.extra.contains_key("launcher-launch")
+                    && !crate::process::runs_commands(h, app)
+            }),
+        )
     } else {
         None
     };
@@ -866,7 +955,9 @@ fn launch_back_half(
                 app.as_ref(),
                 &launch,
                 resume,
-                pre_display_audio.as_ref(),
+                #[cfg(target_os = "linux")]
+                command_output.as_deref(),
+                pre_display_audio.get().and_then(Option::as_ref),
                 prepared_controllers
                     .as_ref()
                     .map_or(0, |pads| pads.vhf_xbox),
@@ -1102,6 +1193,7 @@ pub fn launch_webrtc(
         _started: h.launch_started(&request.client.uuid),
         _transition: transition,
     });
+    let own_gpu = crate::stream::first_picture::OwnGpu::before();
     let attempt = crate::continue_here::Attempt::new(h, &request.client.uuid, true);
     let outcome = (|| -> Result<Launch> {
         check_streaming_session(h, "launch_request")?;
@@ -1229,7 +1321,7 @@ pub fn launch_webrtc(
     if outcome.is_ok() {
         attempt.succeeded();
     } else {
-        butterpollo_win_graphics::capture::prepared::release();
+        own_gpu.failed(turn.is_some());
     }
     outcome.map_err(|error| match error.downcast_ref::<LaunchFailure>() {
         Some(LaunchFailure(404, _)) => WebRtcLaunchError::InvalidApplication,

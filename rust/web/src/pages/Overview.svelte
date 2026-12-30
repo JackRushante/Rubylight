@@ -1,6 +1,6 @@
 <script lang="ts">
   import FailureText from '../components/FailureText.svelte';
-  import { linuxHost } from '../lib/platform';
+  import { linuxHost, macHost, posixHost } from '../lib/platform';
   import { onMount, untrack } from 'svelte';
   import Button from '../components/Button.svelte';
   import Icon from '../components/Icon.svelte';
@@ -545,7 +545,7 @@
     // Only poll /api/metadata while encoder probing is pending; once finished, stop polling
     // so Home does not trigger periodic DXGI/WASAPI/VDD enumeration during gaming.
     if (metadataNeedsPoll() || !(session.live?.streams ?? 0)) startMetadataPoll();
-    const stopCoop = linuxHost ? undefined : poll(refreshCoop, 3000);
+    const stopCoop = posixHost ? undefined : poll(refreshCoop, 3000);
     const stopGuests = poll(refreshDeviceGuests, 2000);
     const onVisibility = () => {
       if (document.visibilityState === 'visible' && !live && !stopMetadata) {
@@ -559,7 +559,7 @@
       stopSessions();
       stopMetadataPoll();
       stopCoop?.();
-      stopGuests();
+      stopGuests?.();
     };
   });
 </script>
@@ -744,7 +744,7 @@
   </nav>
 {/snippet}
 
-{#if workFirst}{@render workstations()}{/if}
+{#if workFirst && !macHost}{@render workstations()}{/if}
 
 <section class="games" aria-label="Games">
   <div class="games-heading">
@@ -782,7 +782,7 @@
 {#if invites && paired}
   <InviteCard {invites} onchange={syncInvites} />
 {/if}
-{#if !workFirst}{@render workstations()}{/if}
+{#if !workFirst && !macHost}{@render workstations()}{/if}
 
 <style>
   .anchor {

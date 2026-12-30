@@ -21,7 +21,7 @@ use std::{
 };
 
 /// The host's control extensions Nightjar must know, in the order the host announces them.
-const CONTROL_EXTENSIONS: [u16; 20] = [
+const CONTROL_EXTENSIONS: [u16; 21] = [
     ptype::PHASE_LOCK_REPORT,
     ptype::DISPLAY_CAPS,
     ptype::RECONFIGURE,
@@ -44,6 +44,7 @@ const CONTROL_EXTENSIONS: [u16; 20] = [
     rubylight_protocol::stream_dvr::DVR_STATE_MESSAGE_TYPE,
     // For Nightjar's launch, which asks for it.
     ptype::INPUT_REPEAT,
+    ptype::GUESTS_CHANGED,
 ];
 
 /// Launch, the RTSP handshake and the control stream both ways: Nightjar's keyframe request
@@ -633,6 +634,7 @@ async fn nightjar_changes_the_bitrate_mid_stream() -> Result<()> {
             fps_millihz: 60_000,
             bitrate: Outcome::clamped(Reason::HostLimit),
             fps: Outcome::UNCHANGED,
+            own_kbps: 0,
         })
     );
     assert_ne!(session.config.configured_bitrate_kbps, 0);

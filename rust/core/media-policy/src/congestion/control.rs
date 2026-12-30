@@ -394,6 +394,21 @@ impl Control {
         }
     }
 
+    /// The user's `max_bitrate` moved and stays above the bitrate in use. The next
+    /// [`Self::tick`] gives the rate control its bounds; what it learned stays. `full` is the
+    /// bitrate to return to.
+    pub fn move_ceiling(&mut self, stream: &crate::rtsp::Negotiated, maximum_kbps: u32, full: u32) {
+        if self.cc.is_none() {
+            return;
+        }
+        let bounds =
+            crate::adaptive_bitrate::BitrateBounds::for_stream(stream, maximum_kbps, false);
+        self.ceiling_kbps = bounds.ceiling_kbps.max(1);
+        self.own_floor_kbps = bounds.floor_kbps.max(1).min(self.ceiling_kbps);
+        self.floor_kbps = self.own_floor_kbps;
+        self.restore = self.restore.map(|_| full);
+    }
+
     /// The client set the bitrate itself: it owns it from now on.
     pub fn takeover(&mut self) {
         self.taken = true;
@@ -452,6 +467,21 @@ impl Control {
             && !self.last_seq.is_some_and(|prev| {
                 report.seq == prev || report.seq.wrapping_sub(prev) >= 0x8000_0000
             })
+    }
+
+    /// A report of the simulator (`abr_sim`), which knows the packets without a ledger.
+    #[cfg(test)]
+    pub(crate) fn on_packets(&mut self, now_us: u64, packets: &[PacketResult]) {
+        let feedback = Feedback {
+            packets,
+            stride: 1,
+            late: 0,
+            skipped: 0,
+        };
+        if let Some(cc) = self.cc.as_mut() {
+            cc.on_feedback(now_us, feedback, 16 + packets.len() * 2);
+            self.feedback_seen = true;
+        }
     }
 
     /// [`Self::on_report`] for an already-decoded report; `payload_len` is the

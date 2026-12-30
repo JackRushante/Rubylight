@@ -114,6 +114,9 @@ pub trait Driver: Pads<Self::Source> + Sized + 'static {
     }
     fn open(profile: u16, policy: Policy, warnings: Arc<Warnings>) -> Result<Self>;
     fn unavailable(error: &anyhow::Error) -> String;
+    fn open_warning(error: &anyhow::Error) -> (&'static str, String) {
+        ("input_gamepad", Self::unavailable(error))
+    }
     /// The worker owns retry timing. The native driver supplies actionable guidance.
     fn refusal(gone: &str, next: &str) -> String {
         format!("The virtual gamepad driver keeps refusing the host's connection{gone}. {next}.")
@@ -663,8 +666,8 @@ impl<D: Driver> GamepadThread<D> {
             && !self.refused_for_good()
             && self.shared.failed.load(Ordering::Acquire) & mask == 0
     }
-    /// Whether the driver can't be opened for as long as this host runs, because it was started
-    /// without administrator rights.
+    /// Whether the driver can't be opened without the user's help: on Windows the host was started
+    /// without administrator rights, on a Mac the app that makes controllers is missing.
     pub fn refused_for_good(&self) -> bool {
         self.shared.refused.load(Ordering::Acquire)
     }

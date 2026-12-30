@@ -29,6 +29,7 @@ const PLACES = [
   'host/web/src/card_hdr.rs', 'host/stream/src/stream_tips.rs', 'host/stream/src/state/graphics_check.rs',
   '../client/protocol/native-api/src/mcp_ipc/assist/proposals.rs',
   '../client/protocol/traverse/src/overlay/messages.rs',
+  'windows/io/src/audio_route/microphone/check.rs', 'windows/io/src/audio_route/microphone/usb.rs',
   'windows/io/src/nucleus/session.rs', 'windows/io/src/nucleus/session/launch.rs',
   'windows/io/src/split_games.rs', 'windows/io/src/split_games/helper.rs',
   'host/stream/src/process/split_games.rs',
@@ -42,9 +43,10 @@ const PLACES = [
 ];
 /** Where the warnings under a stream and on the start page are raised, beside texts for logs and other apps. */
 const WARNINGS = [
+  'linux/graphics/src/encoder/interrupted/messages.rs',
   'core/media-policy/src/audio_dsp/mod.rs', 'core/media-policy/src/display_policy.rs', 'host/src/server.rs',
   'host/stream/src/controller_sessions.rs', 'host/stream/src/dsu.rs', 'host/stream/src/game_settings.rs', 'host/stream/src/hub_store.rs',
-  'host/stream/src/mic.rs', 'host/stream/src/nvhttp/launch.rs', 'host/stream/src/nvhttp/launch_steps.rs', 'host/stream/src/process.rs', 'host/stream/src/nvidia_enhance.rs', 'host/stream/src/process/launch.rs',
+  'host/stream/src/mic.rs', 'host/stream/src/mic/usb.rs', 'host/stream/src/nvhttp/launch.rs', 'host/stream/src/nvhttp/launch_steps.rs', 'host/stream/src/process.rs', 'host/stream/src/nvidia_enhance.rs', 'host/stream/src/process/launch.rs',
   'host/stream/src/remote_display.rs', 'host/stream/src/rtsp_server.rs', 'host/stream/src/session_control.rs', 'host/stream/src/session_history.rs',
   'host/stream/src/state/codec_probe.rs', 'host/stream/src/state/encoder_starts.rs', 'host/stream/src/steamgriddb.rs', 'host/stream/src/stream/app_window.rs',
   'host/stream/src/stream/audio.rs', 'host/stream/src/stream/audio_haptics.rs', 'host/stream/src/stream/audio_sink.rs',
@@ -54,6 +56,7 @@ const WARNINGS = [
   'host/stream/src/stream/hdr.rs', 'host/stream/src/stream/hdr_picture.rs', 'host/stream/src/stream/keyboard_layout.rs',
   'host/stream/src/stream/video.rs', 'host/stream/src/stream/video/run/encode.rs', 'host/stream/src/stream/video/setup.rs',
   'host/webrtc/src/input.rs', 'host/webrtc/src/input/sink.rs', 'host/webrtc/src/server.rs',
+  'mac/io/src/audio_route.rs', 'mac/io/src/input/gamepads.rs',
   'windows/io/src/input/administrator.rs', 'windows/io/src/input/gamepads/attach.rs', 'windows/io/src/input/mouse_removal.rs', 'windows/io/src/input/virtual_route.rs', 'windows/io/src/nucleus/pads.rs',
 ];
 /** Details of drivers and protocols stay in English: whoever acts on them searches for these words. */
@@ -64,6 +67,7 @@ const PARTS = new RegExp(`^(${[
   /an? (DualSense|DualShock 4|Xbox controller)(, (which has|on which) .*)?|, (which keeps|without) its gyro/,
   /the Steam Controller|the controller with the on-screen Steam Controller controls/,
   /neither the Rubylight VHF input driver nor .*|(it|the virtual touchpad) could not be plugged in: \{error\}/,
+  /\{SYSTEM\} (kept taking the main screen back|refused to make the virtual display the main screen again)/,
   /did not finish within 120 seconds|could not start \(\{error\}\)|ended with exit code \{code\}/,
   /Audio capture interrupted .*|Stream ended: \{error\}|DualSense USB attachment failed; .*|Controller setup has not finished: \{value\}|The encoder check failed: \{cause\}|sending silence until .*|reopening audio capture .*|Switch 2 Pro Controller unavailable .*|, or choose \{got\}| of \{value\}|Game \{value\}\. \{text\}/,
 ].map((part) => part.source).join('|')})$`);
@@ -79,7 +83,7 @@ const FOR_CLIENTS = new RegExp(`^(${[
   /Playnite game ID and cover key are required|(Workstations|AI troubleshooting) requires a signed-in console\.|Sign in to the console to open this PC to guests\./,
   /Authenticate or pair first|This connection is already authenticated|Cannot authenticate while a pairing request is pending/,
   /Pairing over the unencrypted WebSocket needs .*|Reconnect and pair again: .*/,
-  /This will close the active stream but leave .*|This device already has a Remote Input or Remote Monitor session\. .*|Remote Input is off on this PC\. .*/,
+  /This will close the active stream but leave .*|This device already has a Remote Input or Remote Monitor session\. .*|Remote (?:Input|Monitor) is off on this PC\. .*/,
   /Remote Input or Remote Monitor is running\. .*|An app is already running\. .*|The previous stream is still closing\. .*/,
 ].map((part) => part.source).join('|')})$`);
 /** Only Windows shows it, in its list of what keeps the PC awake. */

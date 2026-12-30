@@ -147,6 +147,8 @@ struct State {
     retarget_gen: u64,
     /// `true` while a `retarget_rate` worker is executing RTSS I/O outside [`state()`].
     retarget_busy: bool,
+    /// The first stream's cap is on its way to RTSS: neither missing nor refused.
+    applying: bool,
     /// RTSS cap deferred because the stream started before a Windows user signed in.
     pending_sign_in: Option<PendingSignIn>,
     /// The cap the stream that opened the lease wants.
@@ -571,14 +573,15 @@ fn limiter_warning(
 }
 
 /// Warning describing the active frame limiter state for a stream with `policy`.
-/// Returns `None` while the limiter is cleanly deferred waiting for a Windows user to sign in.
+/// Returns `None` while RTSS still takes the cap, or the limiter is cleanly deferred waiting for a
+/// Windows user to sign in.
 pub fn current_warning(policy: &Policy, explicit: bool) -> Option<String> {
     let state = state().lock().unwrap();
     warning_for_state(&state, policy, explicit)
 }
 
 fn warning_for_state(state: &State, policy: &Policy, explicit: bool) -> Option<String> {
-    if state.pending_sign_in.is_some() && state.message.is_empty() {
+    if state.applying || (state.pending_sign_in.is_some() && state.message.is_empty()) {
         return None;
     }
     let explicit = policy.provider != Provider::None
@@ -626,15 +629,127 @@ fn restores_later(error: &anyhow::Error, owned: bool) -> bool {
     !owned && rtss::timed_out(error)
 }
 
-pub struct Lease;
+pub struct Lease {
+    applying: Mutex<Option<std::thread::JoinHandle<Result<()>>>>,
+}
+
+/// The worker holds this lock from before handing off until publication.
+pub fn wait_for_apply() {
+    drop(rtss_op().lock().unwrap());
+}
+
+fn finish_apply(worker: std::thread::JoinHandle<Result<()>>) -> Result<()> {
+    worker
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
 impl Lease {
     pub fn warning(&self, policy: &Policy, explicit: bool) -> Option<String> {
+        self.wait();
         current_warning(policy, explicit)
     }
     pub fn acquire(directory: &Path, config: &Config, policy: &Policy) -> Result<Self> {
+        Self::acquire_inner(directory, config, policy, || {})?;
+        Ok(Self {
+            applying: Mutex::new(None),
+        })
+    }
+
+    /// Once the last fallible step is past, the lease already owns the
+    /// transaction. The remaining RTSS work either verifies the cap or
+    /// performs the same rollback as synchronous acquisition.
+    pub fn begin(
+        directory: &Path,
+        config: &Config,
+        policy: &Policy,
+        timeline: Option<std::sync::Arc<butterpollo_media_policy::launch_timeline::Timeline>>,
+    ) -> Result<Self> {
+        let acquire = || Self::acquire(directory, config, policy);
+        if !policy.enabled || !provider_usable(config) {
+            return match timeline {
+                Some(t) => t.step("frame limiter", acquire),
+                None => acquire(),
+            };
+        }
+        let (ready, wait) = std::sync::mpsc::channel();
+        let (dir, settings, cap) = (directory.to_owned(), config.clone(), policy.clone());
+        let worker = std::thread::Builder::new()
+            .name("rtss-cap".into())
+            .spawn(move || {
+                let run = || {
+                    Self::acquire_inner(&dir, &settings, &cap, || {
+                        let _ = ready.send(());
+                    })
+                };
+                match timeline {
+                    Some(t) => t.step("frame limiter", run),
+                    None => run(),
+                }
+            });
+        let Ok(worker) = worker else { return acquire() };
+        let applying = if wait.recv().is_ok() {
+            Some(worker)
+        } else {
+            // An error, an already shared cap or a sign-in deferral.
+            finish_apply(worker)?;
+            None
+        };
+        Ok(Self {
+            applying: Mutex::new(applying),
+        })
+    }
+
+    /// A Desktop stream need not hold up its picture for the warning.
+    pub fn applying(&self) -> bool {
+        self.applying
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+    }
+
+    pub fn wait(&self) {
+        let mut applying = self.applying.lock().unwrap();
+        if let Some(worker) = applying.take() {
+            finish_apply(worker).expect("only infallible work follows the lease handoff");
+        }
+    }
+
+    fn acquire_inner(
+        directory: &Path,
+        config: &Config,
+        policy: &Policy,
+        ready: impl FnOnce(),
+    ) -> Result<()> {
+        Self::acquire_with(
+            directory,
+            config,
+            policy,
+            ready,
+            state(),
+            apply_cap,
+            rtss_processes::stream_started,
+        )
+    }
+
+    fn acquire_with(
+        directory: &Path,
+        config: &Config,
+        policy: &Policy,
+        ready: impl FnOnce(),
+        shared: &Mutex<State>,
+        apply: impl FnOnce(
+            &Path,
+            &mut Journal,
+            &Path,
+            (Rate, u32),
+            &mut ManagedProcess,
+        ) -> Result<Vec<String>>,
+        stream_started: impl FnOnce(),
+    ) -> Result<()> {
         let _op = rtss_op().lock().unwrap();
         let (pending_stand_down, pending_clamp, external_state, process, lease_gen) = {
-            let mut guard = state().lock().unwrap();
+            let mut guard = shared.lock().unwrap();
             let state = &mut *guard;
             if state.users != 0 {
                 state.users += 1;
@@ -654,7 +769,7 @@ impl Lease {
                 }
                 sync_flags(state);
                 if !undo_stand_down && !undo_clamp {
-                    return Ok(Self);
+                    return Ok(());
                 }
                 let external = State {
                     users: state.users,
@@ -668,6 +783,7 @@ impl Lease {
                     lease_gen: state.lease_gen,
                     retarget_gen: state.retarget_gen,
                     retarget_busy: false,
+                    applying: false,
                     pending_sign_in: None,
                     policy: None,
                     driver: None,
@@ -704,14 +820,14 @@ impl Lease {
             } else if pending_clamp {
                 change_clamped(&mut external, None);
             }
-            let mut guard = state().lock().unwrap();
+            let mut guard = shared.lock().unwrap();
             if let (Some(target), Some(updated)) = (guard.follow.as_mut(), external.follow) {
                 target.standing_down = updated.standing_down;
                 target.clamped_rate = updated.clamped_rate;
                 target.failed = updated.failed;
             }
             sync_flags(&guard);
-            return Ok(Self);
+            return Ok(());
         }
 
         let mut process = process;
@@ -732,7 +848,7 @@ impl Lease {
                     rate = ?policy.rate.rational(),
                     "no signed-in user yet; RTSS frame limiter recovery and cap wait for sign-in"
                 );
-                let mut guard = state().lock().unwrap();
+                let mut guard = shared.lock().unwrap();
                 guard.process = process;
                 guard.active = "none".into();
                 guard.rate = None;
@@ -741,9 +857,9 @@ impl Lease {
                 guard.pending_sign_in = Some(pending);
                 guard.users = 1;
                 sync_flags(&guard);
-                return Ok(Self);
+                return Ok(());
             }
-            let mut guard = state().lock().unwrap();
+            let mut guard = shared.lock().unwrap();
             guard.process = process;
             guard.active = "rtss".into();
             guard.rate = None;
@@ -751,7 +867,7 @@ impl Lease {
             tracing::warn!(error = %guard.message, "frame limiter recovery remains pending; retaining exclusive limiter ownership");
             guard.users = 1;
             sync_flags(&guard);
-            return Ok(Self);
+            return Ok(());
         }
         let mut journal = load(directory)?;
         if !use_rtss
@@ -764,7 +880,9 @@ impl Lease {
         let (mut active, mut rate, mut message, mut follow, mut pending_sign_in) =
             (String::from("none"), None, String::new(), None, None);
         if use_rtss {
-            let applied = apply_cap(
+            start_apply(&mut shared.lock().unwrap());
+            ready();
+            let applied = apply(
                 directory,
                 &mut journal,
                 &root,
@@ -838,22 +956,24 @@ impl Lease {
             }
         }
         if use_rtss {
-            rtss_processes::stream_started();
+            stream_started();
         }
-        let mut guard = state().lock().unwrap();
+        let mut guard = shared.lock().unwrap();
         guard.active = active;
         guard.rate = rate;
         guard.message = message;
         guard.follow = follow;
         guard.process = process;
+        guard.applying = false;
         guard.pending_sign_in = pending_sign_in;
         guard.users = 1;
         sync_flags(&guard);
-        Ok(Self)
+        Ok(())
     }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
+        self.wait();
         let _op = rtss_op().lock().unwrap();
         let (directory, mut process) = {
             let mut guard = state().lock().unwrap();
@@ -982,6 +1102,17 @@ struct RetargetOps<Avail, StandDown, RetargetCap, ApplyFromNone> {
     stand_down: StandDown,
     retarget_cap: RetargetCap,
     apply_from_none: ApplyFromNone,
+}
+
+/// The first lease is committed before the caller can start a Desktop
+/// stream. Retarget requests can now queue behind the initial RTSS I/O on
+/// rtss_op. Their generation and policy survive publication of its result.
+fn start_apply(state: &mut State) {
+    debug_assert_eq!(state.users, 0);
+    state.users = 1;
+    // Without this RTSS looks missing, and the driver caps every game that starts meanwhile.
+    state.applying = true;
+    sync_flags(state);
 }
 
 /// Whether one stream alone holds the cap, and RTSS or nothing yet applies it.
@@ -1393,7 +1524,7 @@ fn apply_cap(
     } else {
         false
     };
-    let reply = match rtss::wait_ready(root) {
+    let ready = match rtss::ready_for_cap(root, started_now) {
         Ok(reply) => reply,
         Err(error) => {
             if started_now {
@@ -1412,14 +1543,14 @@ fn apply_cap(
             ("LimitDenominator".into(), Some(denominator)),
             ("SyncLimiter".into(), Some(sync_limiter)),
         ]),
-        disabled: reply.flags & 4 != 0,
+        disabled: ready.flags & 4 != 0,
         stood_down: None,
         clamped: None,
         previous_clamped: None,
     };
     journal.rtss = Some(change.clone());
     persist(directory, journal)?;
-    let reply = rtss::apply(root, &change.applied, Some(false))?;
+    let reply = ready.apply(root, &change.applied)?;
     if reply.flags & 4 != 0 {
         bail!("RTSS did not confirm the requested rational frame limit");
     }
@@ -1453,6 +1584,8 @@ pub fn status(config: &Config) -> Json {
         (
             if driver::holds(&state) {
                 "nvidia".into()
+            } else if state.applying {
+                "rtss".into()
             } else {
                 state.active.clone()
             },

@@ -25,7 +25,7 @@ pub struct Settings {
     pub multipass: i32,
     pub split: i32,
     pub spatial_aq: i32,
-    pub highbitdepth: i32,
+    pub reserved: i32,
     pub primaries: i32,
     pub transfer: i32,
     pub matrix: i32,
@@ -41,6 +41,7 @@ pub struct Layer {
     pub size: [u32; 2],
 }
 #[repr(C)]
+#[derive(Default)]
 pub struct View {
     pub active: [u32; 4],
     pub white_nits: f32,
@@ -99,9 +100,14 @@ pub struct Warp {
 }
 
 unsafe extern "C" {
-    pub fn rl_av1_nvenc_highbitdepth() -> c_int;
-    pub fn rl_gpu_stopped() -> c_int;
-    pub fn rl_gpu_stop();
+    pub fn rl_gpu_node(node: *const c_char) -> u32;
+    pub fn rl_gpu_failed(card: u32) -> c_int;
+    pub fn rl_gpu_stale(card: u32) -> c_int;
+    pub fn rl_gpu_sleep(preparing: c_int);
+    pub fn rl_gpu_session(card: u32, open: c_int);
+    pub fn rl_gpu_set_idle(card: u32, enable: c_int);
+    pub fn rl_gpu_fail(card: u32);
+    pub fn rl_gpu_any_failed() -> c_int;
     pub fn rl_probe_open(node: *const c_char, error: *mut c_char, room: usize) -> *mut c_void;
     pub fn rl_probe_issue(probe: *mut c_void) -> c_int;
     pub fn rl_probe_done(probe: *mut c_void) -> c_int;
@@ -140,6 +146,7 @@ unsafe extern "C" {
         cells: usize,
     ) -> c_int;
 
+    pub fn rl_priority_set(priority: c_int);
     pub fn rl_av_prepare(device: *const c_char, error: *mut c_char, room: usize) -> c_int;
     pub fn rl_vaapi_open(node: *const c_char, error: *mut c_char, room: usize) -> *mut c_void;
     pub fn rl_vaapi_close(device: *mut c_void);
@@ -150,6 +157,14 @@ unsafe extern "C" {
         room: usize,
     ) -> *mut Av;
     pub fn rl_av_hdr(e: *mut Av, metadata: *const super::Hdr);
+    pub fn rl_vaapi_packed(
+        device: *mut c_void,
+        av1: i32,
+        ten_bit: i32,
+        width: i32,
+        height: i32,
+    ) -> c_int;
+    pub fn rl_av_supports(e: *mut Av) -> c_int;
     pub fn rl_av_pipeline(e: *mut Av) -> c_int;
     pub fn rl_av_wait_inputs(e: *mut Av) -> c_int;
     pub fn rl_av_drain(
@@ -181,11 +196,19 @@ unsafe extern "C" {
         error: *mut c_char,
         room: usize,
     ) -> c_int;
+    pub fn rl_av_can_repeat(e: *const Av) -> c_int;
+    pub fn rl_av_check_import(
+        e: *mut Av,
+        image: *const DmaBuf,
+        error: *mut c_char,
+        room: usize,
+    ) -> c_int;
     pub fn rl_av_encode(
         e: *mut Av,
         image: *const DmaBuf,
         number: i64,
         keyframe: c_int,
+        repeat: c_int,
         emit: Emit,
         context: *mut c_void,
         error: *mut c_char,

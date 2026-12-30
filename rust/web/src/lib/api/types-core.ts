@@ -148,7 +148,7 @@ export interface NvidiaEnhancements {
 
 export interface Metadata {
   status: true;
-  platform: 'windows' | 'linux';
+  platform: 'windows' | 'linux' | 'macos';
   version: string;
   host_name: string;
   pc_address: string;
@@ -171,9 +171,13 @@ export interface Metadata {
     configured_backend: string;
     virtual_display_configured: boolean;
     displays: CaptureDisplay[] | null;
+    inactive_connectors?: string[] | null;
     error: string | null;
     /** The login is SteamOS' Game Mode, not a desktop. */
     game_mode?: boolean;
+    /** What a Mac still has to be allowed, in the host's words. */
+    permission?: string | null;
+    input_denied?: boolean;
   };
   /** `d3d12.note`: what Automatic does here with `virtual_display_d3d12`. Absent without the driver and from older hosts. */
   virtual_display: { capable: boolean; ready: boolean; reason: string; protocol: string; d3d12?: { note: string } };
@@ -482,8 +486,10 @@ export interface PlayniteStatus {
   active: boolean;
   /** Playnite was found on the host. */
   available: boolean;
-  /** The plugin is in Playnite's extensions. */
+  /** A library connector is installed. */
   installed: boolean;
+  /** The launcher script is present as well. */
+  complete: boolean;
   installed_version: string | null;
   packaged_version: string | null;
   update_available: boolean;

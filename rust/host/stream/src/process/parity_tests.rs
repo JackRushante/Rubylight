@@ -55,7 +55,7 @@ fn sdl_gamepad_hint_reaches_the_game_and_its_child_but_not_hooks() {
                 folder.join(name).display()
             )
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         format!(
             "env | grep '^SDL_JOYSTICK_' | sort >\"{}\"",
             folder.join(name).display()
@@ -478,6 +478,37 @@ fn preparation_undo_and_failed_preparation_keep_global_order_and_rollback() {
         ["global", "app", "undo-app", "undo-global"]
     );
     std::fs::write(&trace, "").unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        for cancel in [false, true] {
+            let error = super::launch_after_prep(&f.host, &app, &HashMap::new(), || {
+                assert_eq!(std::fs::read_to_string(&trace).unwrap(), "global\napp\n");
+                if cancel {
+                    butterpollo_win_display::display::after_display_commands(
+                        "DP-1",
+                        false,
+                        || true,
+                    )?;
+                }
+                anyhow::bail!("display never appeared")
+            })
+            .err()
+            .unwrap();
+            assert_eq!(
+                error.to_string(),
+                if cancel {
+                    super::LAUNCH_STOPPED
+                } else {
+                    "display never appeared"
+                }
+            );
+            assert_eq!(
+                std::fs::read_to_string(&trace).unwrap(),
+                "global\napp\nundo-app\nundo-global\n"
+            );
+            std::fs::write(&trace, "").unwrap();
+        }
+    }
     app.prep.push(PrepCommand {
         r#do: if cfg!(windows) { "exit /b 7" } else { "exit 7" }.into(),
         undo: command("must-not-run"),
@@ -759,7 +790,7 @@ fn application_executable_paths_preserve_shell_environment_expansion() {
     let system_root = std::env::var("SystemRoot").unwrap();
     #[cfg(windows)]
     let command = format!("\"{system_root}\\%RUBYLIGHT_TEST_SYSTEM32%\\cmd.exe\" /d /c exit 0");
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let command = r#""/$RUBYLIGHT_TEST_SYSTEM32/sh" -c 'exit 0'"#;
     let app: App = serde_json::from_value(json!({
         "name":"Shell expansion",
@@ -943,7 +974,7 @@ fn natural_exit_leaves_foreign_game_running_while_explicit_stop_closes_it() {
                 .creation_flags(0x0800_0000);
             command
         };
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let mut command = {
             let mut command = Command::new("sleep");
             command.arg("30");

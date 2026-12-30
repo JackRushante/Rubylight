@@ -36,7 +36,7 @@ fn command_app_uuid(uuid: &str) -> String {
 
 /// Whether the app runs any command, at its start or while it is streamed,
 /// which needs the user's environment and token.
-fn runs_commands(h: &crate::state::Shared, app: &App) -> bool {
+pub(crate) fn runs_commands(h: &crate::state::Shared, app: &App) -> bool {
     let own = |key| {
         app.extra
             .get(key)
@@ -115,6 +115,20 @@ pub fn launch(
     app: &App,
     args: &HashMap<String, String>,
 ) -> Result<RunningApp> {
+    launch_after_prep(
+        h,
+        app,
+        args,
+        #[cfg(target_os = "linux")]
+        || Ok(()),
+    )
+}
+pub(crate) fn launch_after_prep(
+    h: &crate::state::Shared,
+    app: &App,
+    args: &HashMap<String, String>,
+    #[cfg(target_os = "linux")] after_prep: impl FnOnce() -> Result<()>,
+) -> Result<RunningApp> {
     // Reading the signed-in user's environment opens their token: a launch stage of its own.
     let environment = crate::nvhttp::launch::timed("app environment", || {
         // "I forgot my PIN" signs in an account of Windows' own for a moment. The game waits for
@@ -125,13 +139,37 @@ pub fn launch(
         );
         butterpollo_win_io::process::user_environment()
     });
-    launch_with_environment(h, app, args, environment)
+    launch_in(
+        h,
+        app,
+        args,
+        environment,
+        #[cfg(target_os = "linux")]
+        after_prep,
+    )
 }
+#[cfg(test)]
 pub(super) fn launch_with_environment(
     h: &crate::state::Shared,
     app: &App,
     args: &HashMap<String, String>,
     environment: Result<BTreeMap<String, String>>,
+) -> Result<RunningApp> {
+    launch_in(
+        h,
+        app,
+        args,
+        environment,
+        #[cfg(target_os = "linux")]
+        || Ok(()),
+    )
+}
+fn launch_in(
+    h: &crate::state::Shared,
+    app: &App,
+    args: &HashMap<String, String>,
+    environment: Result<BTreeMap<String, String>>,
+    #[cfg(target_os = "linux")] after_prep: impl FnOnce() -> Result<()>,
 ) -> Result<RunningApp> {
     let background = args.get(BACKGROUND_ARG).is_some_and(|v| v == "1");
     let pair = super::split_games::check_app(app)?.is_some();
@@ -338,10 +376,6 @@ pub(super) fn launch_with_environment(
         let rate = crate::nvhttp::launch_steps::parse_launch_mode_rate(rate)?;
         environment.insert("SUNSHINE_CLIENT_FPS".into(), rate.to_string());
     }
-    #[cfg(target_os = "linux")]
-    for (name, value) in butterpollo_win_io::limiter::game_environment(environment.keys()) {
-        environment.insert(name.into(), value);
-    }
     for (key, value) in args {
         let name = match key.as_str() {
             "clientName" => Some("NAME"),
@@ -472,8 +506,7 @@ pub(super) fn launch_with_environment(
     crate::nvhttp::launch::timed("Steam account", || {
         crate::steam_account::before_launch(h, &app, args, &config, background)
     })?;
-    let sdl_gamepad = !fullscreen
-        && playnite_id.is_none()
+    let sdl_gamepad = playnite_id.is_none()
         && match args.get(SDL_GAMEPAD_ARG) {
             Some(value) => value == "1",
             None => crate::stream::console_sdl_gamepad(&config, &app)?,
@@ -509,12 +542,15 @@ pub(super) fn launch_with_environment(
     let swapped = settings_swap
         .as_ref()
         .map_or_else(Vec::new, |swap| swap.files().to_vec());
-    if let Err(error) = crate::nvhttp::launch::timed("game files", || {
+    let _targets = match crate::nvhttp::launch::timed("game files", || {
         crate::game_files::launching_beside(h, &app, args, &swapped)
     }) {
-        cancel(settings_swap);
-        return Err(error);
-    }
+        Ok(targets) => targets,
+        Err(error) => {
+            cancel(settings_swap);
+            return Err(error);
+        }
+    };
     let exit_grace = std::time::Duration::from_secs(config.game_exit_grace_secs());
     let steam_big_picture = !pair && resolve_steam_big_picture(background, args, &app, &config);
     let cancellation = h.launch_cancellation();
@@ -525,6 +561,16 @@ pub(super) fn launch_with_environment(
         exit_grace,
         steam_big_picture.then(|| h.directory.clone()),
         sdl_gamepad,
+        #[cfg(target_os = "linux")]
+        || {
+            after_prep()?;
+            if !_targets.is_empty()
+                && let Some(rate) = butterpollo_win_io::limiter::active_rate()
+            {
+                crate::game_files::warn_frame_limit(&_targets, rate.rounded());
+            }
+            Ok(())
+        },
         #[cfg(windows)]
         args.get(super::split_games::OUTPUT)
             .map_or("", String::as_str),
@@ -557,7 +603,7 @@ pub(super) fn launch_with_environment(
             } else {
                 playnite_id.as_deref()
             },
-            &running.environment,
+            &game_environment(&running.environment, fullscreen && sdl_gamepad),
             background,
             running.settings_swap.is_some(),
         );

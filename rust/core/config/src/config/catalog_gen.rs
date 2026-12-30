@@ -164,6 +164,7 @@ pub const OVERRIDE_ALLOWED: &[&str] = &[
     "dd_rotation_option",
     "dd_manual_rotation",
     "privacy_curtain_mode",
+    "privacy_curtain_required",
     "privacy_curtain_image",
     "gamescope",
     "gamescope_steam_profile",
@@ -266,6 +267,7 @@ pub(super) const CHOICES: &[(&str, bool, &[&str])] = &[
     ("address_family", false, &["ipv4", "both", "ipv6"]),
     ("origin_web_ui_allowed", false, &["pc", "lan", "wan"]),
     ("audio_capture_mode", false, &["system", "game", "display"]),
+    ("microphone_device", false, &["auto", "steam", "rubylight"]),
     ("keyboard_mode", false, &["auto", "virtual_keyboard", "injection"]),
     ("mouse_mode", false, &["auto", "virtual_mouse", "injection", "vmouse", "sendinput"]),
     ("gamepad", false, &["auto", "vhf_xbox", "vhf_xbox_one", "vhf_ds4", "vhf_ds5", "usbip_ds5", "usbip_switch2", "vhf_switch", "vhf_steam", "xinput_x360", "vigem_x360", "vigem_ds4", "x360", "ds4", "ds5", "vhf"]),
@@ -285,6 +287,7 @@ pub(super) const CHOICES: &[(&str, bool, &[&str])] = &[
     ("bitrate_adaptation", false, &["off", "on", "delay"]),
     ("dvr_ring_seconds", false, &["30", "60", "90", "120"]),
     ("encoder", false, &["auto", "amf", "nvenc", "qsv", "pyrowave", "amdvce", "amdvce_experimental", "amdvce_ffmpeg", "amdvce_legacy", "nvenc_experimental", "nvenc_legacy", "quicksync"]),
+    ("stream_gpu_priority", false, &["auto", "normal", "high"]),
     ("encoder_focus", false, &["off", "static", "centre", "center"]),
     ("amd_usage", false, &["ultralowlatency", "lowlatency", "lowlatency_high_quality", "high_quality", "webcam", "transcoding", "auto"]),
     ("amd_quality", false, &["speed", "balanced", "quality", "auto"]),
@@ -309,6 +312,8 @@ pub(super) const CHOICES: &[(&str, bool, &[&str])] = &[
     ("rtss_frame_limit_type", true, &["auto", "async", "front edge sync", "back edge sync", "nvidia reflex", "reflex"]),
     ("dd_hdr_option", false, &["auto", "force_on", "force_off", "disabled"]),
     ("quick_suspend", false, &["off", "manual"]),
+    ("gamescope_provider", false, &["auto", "system"]),
+    ("playnite_fullscreen_entry_enabled", false, &["auto", "true", "false", "1", "yes", "on", "enable", "enabled", "0", "no", "off", "disable", "disabled"]),
     ("guest_join", false, &["off", "ask", "allow"]),
     ("guest_permission", false, &["view", "controller", "controller-keyboard-mouse"]),
     ("touch_mode", false, &["client", "mouse", "trackpad"]),
@@ -534,9 +539,7 @@ pub(super) fn validate_changed(next: &Config, changed: &dyn Fn(&str) -> bool) ->
         bail!("amd_preanalysis must be true or false");
     }
     check_tristate("amd_vbaq")?;
-    if changed("amd_enforce_hrd") && parse_boolean(&next.values["amd_enforce_hrd"]).is_none() {
-        bail!("amd_enforce_hrd must be true or false");
-    }
+    check_tristate("amd_enforce_hrd")?;
     if changed("amd_ltr_frames")
         && !parse_integer(&next.values["amd_ltr_frames"]).is_some_and(|n| (0..=4).contains(&n))
     {
@@ -819,6 +822,10 @@ impl Config {
             }
         }
     }
+    /// Require coverage before launch and stop after three seconds of lost coverage.
+    pub fn privacy_curtain_required(&self) -> bool {
+        self.boolean("privacy_curtain_required", false)
+    }
     /// Whether paired clients may read hardware metrics during a stream (`hardware_metrics`, on unless turned off).
     pub fn hardware_metrics(&self) -> bool {
         self.boolean("hardware_metrics", true)
@@ -987,6 +994,10 @@ impl Config {
     pub fn dvr_directory(&self) -> Option<PathBuf> {
         let value = unquote(self.get("dvr_directory", "").trim()).trim();
         (!value.is_empty()).then(|| PathBuf::from(value))
+    }
+    /// Whether devices are offered Remote Monitor and may start one (`enable_remote_monitor`, on by default).
+    pub fn enable_remote_monitor(&self) -> bool {
+        self.boolean("enable_remote_monitor", true)
     }
     /// When a remote monitor is removed from Windows: `never` (default), `stream_end` or `disconnect`.
     pub fn remove_remote_monitor(&self) -> RemoveRemoteMonitor {

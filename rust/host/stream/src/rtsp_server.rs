@@ -365,6 +365,11 @@ async fn connection(
                         config.phase_lock(),
                     )
                     .into_bytes();
+                    // A legacy HEVC offer permits 8-bit playback unconditionally.
+                    // Give Main10-only devices a separate, profile-specific offer.
+                    if flags & 0x300 == 0x200 {
+                        body.extend_from_slice(b"a=x-rl-hevc-main10:1\r\n");
+                    }
                     // AMF and Quick Sync's HEVC recover lost references unless
                     // long-term references are turned off; NVENC invalidates them
                     // natively. Flag 0x40000000: the driver took the settings for it when the
@@ -417,6 +422,14 @@ async fn connection(
                         )
                         .as_bytes(),
                     );
+                    // Only opt-in Nightjar launches using the ordinary link controller.
+                    if config.link_rate_adaptation()
+                        && !crate::stream::congestion_mode(&config).0
+                        && matches!(butterpollo_media_policy::rate_change::launch_choice(&launch.options), Ok(true))
+                    {
+                        body.extend_from_slice(rubylight_protocol::control::PROGRESS_OFFER.as_bytes());
+                        body.extend_from_slice(b"\r\n");
+                    }
                     // Each SETUP answers for itself, and the replay window takes them in any order.
                     body.extend_from_slice(
                         format!(
@@ -679,6 +692,15 @@ async fn connection(
                             h.stream_asks_pyrowave();
                         }
                     } else {
+                        #[cfg(windows)]
+                        if let Some(detail) = h.display_codec_refusal(&launch, &config, &negotiated).await? {
+                            code = 406;
+                            reason = "Requested codec is unavailable on this display";
+                            tracing::warn!(%detail, "refusing stream on a different graphics card");
+                            h.record_launch_failure(&launch.client.uuid, &detail);
+                            note_codec_refusal(&launch.warnings, Some(detail));
+                            return Ok(());
+                        }
                         let mut packed_refusal: Option<String> = None;
                         if negotiated.chroma_packing != 0 {
                             let mode = rubylight_protocol::packed444::mode_bit(
@@ -697,7 +719,17 @@ async fn connection(
                                 let probe_host = h.clone();
                                 let probe_config = config.clone();
                                 let probe_negotiated = negotiated.clone();
+                                #[cfg(windows)]
+                                let prepared = crate::state::display_codec::prepared_output(&launch);
                                 match tokio::task::spawn_blocking(move || {
+                                    #[cfg(windows)]
+                                    let probe_config = {
+                                        let mut selected = crate::win_bridge::probe_config(&probe_config, prepared.as_ref().map(|p| p.0)).into_owned();
+                                        if let Some((_, output)) = prepared {
+                                            selected.values.insert("output_name".into(), output);
+                                        }
+                                        selected
+                                    };
                                     probe_host.probe_packed_for_announce(
                                         &probe_config,
                                         &probe_negotiated,

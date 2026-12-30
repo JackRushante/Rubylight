@@ -11,6 +11,15 @@ use std::time::Duration;
 const TEST_HOST_CERT_PEM: &str = include_str!("../../../../core/crypto/testdata/test-host.pem");
 const TEST_HOST_KEY_PEM: &str = include_str!("../../../../core/crypto/testdata/test-host.key");
 
+/// Use the real temporary directory on macOS. /var is a symlink, which
+/// would trip the same link checks these tests exercise below the root.
+pub(crate) fn test_temp_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    #[cfg(target_os = "macos")]
+    let dir = dir.canonicalize().unwrap();
+    dir
+}
+
 /// Scratch storage for tests that do not need a full host.
 #[cfg(test)]
 pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
@@ -18,7 +27,7 @@ pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
 #[cfg(test)]
 impl TestFolder {
     pub(crate) fn new() -> Self {
-        let folder = std::env::temp_dir().join(format!("rubylight-test-{}", uuid::Uuid::new_v4()));
+        let folder = test_temp_dir().join(format!("rubylight-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&folder).unwrap();
         Self(folder)
     }
@@ -51,7 +60,7 @@ impl Fixture {
     /// A new profile directory holding the fixture's static test-only host identity.
     pub fn profile() -> std::path::PathBuf {
         let directory =
-            std::env::temp_dir().join(format!("butterpollo-parity-{}", uuid::Uuid::new_v4()));
+            test_temp_dir().join(format!("butterpollo-parity-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(directory.join("credentials")).unwrap();
         std::fs::write(directory.join("credentials/cacert.pem"), TEST_HOST_CERT_PEM).unwrap();
         std::fs::write(directory.join("credentials/cakey.pem"), TEST_HOST_KEY_PEM).unwrap();
@@ -117,6 +126,7 @@ impl Fixture {
             host_audio: false,
             requested_rate: 60_000,
             options: Default::default(),
+            curtain: Default::default(),
             audio_preparation: Default::default(),
             preparing: Default::default(),
             transport: Default::default(),
@@ -128,6 +138,23 @@ impl Fixture {
             warnings: Default::default(),
         }
     }
+    /// A guest stream with no keyboard grant, even for an all-permissions pairing.
+    pub fn guest_stream(&self, client: Client) -> Arc<Session> {
+        let mut launch = self.launch(client, Role::Stream);
+        launch.options.insert(
+            butterpollo_session::multiclient::LAUNCH_OPTION.into(),
+            "1".into(),
+        );
+        let guest = Session::new(launch, Negotiated::default());
+        self.host
+            .sessions
+            .lock()
+            .unwrap()
+            .active
+            .insert(guest.launch.id.clone(), guest.clone());
+        guest
+    }
+
     /// A stand-in stream without a worker. Nothing takes it off the host's list when it is
     /// stopped, so End session and Close game wait only briefly for it, and from then on for every
     /// stream of this host.

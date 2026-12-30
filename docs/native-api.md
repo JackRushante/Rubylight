@@ -60,6 +60,7 @@ GET /api/native/v1/capabilities
 | `radeon.read`, `radeon.write`, `radeon.profile` | where the host started its Radeon worker | [Radeon state and writes](#radeon-state-and-writes) |
 | `files.upload`, `files.download` | while the host's `file_transfer` setting is on | [Files](#files) |
 | `session.couch_menu` | to a device with View or Launch whose `couch_menu` setting (host or device) is on | [Session](#session) |
+| `session.auto_rate_check` | Launch apps while adaptive bitrate is on | [Check the Auto bitrate](#check-the-auto-bitrate-sessionauto_rate_check) |
 | `session.launch_monitor` | to a device with Launch and Keyboard, but no guest of an invitation | [Monitors for a launch](#monitors-for-a-launch-sessionlaunch_monitor) |
 | `coop` | while this host can run Nucleus Co-op sessions | [Endpoints](#endpoints) |
 | `update` | where the host installs its own updates (an installed service) | [Power and update](#power-and-update-powerrestart-powershutdown-update) |
@@ -125,6 +126,7 @@ All paths start with `/api/native/v1`. "Owner" means the caller owns the current
 | POST | `/session/suspend`, `/session/resume` `{}` | Launch or **host control**; the session's owner unless host control | QuickSuspendStatus; a refusal is `state` `refused` with `reason` and `message`. 403 `permission_required` |
 | GET | `/session/curtain` | View or Launch | LaunchCurtainSnapshot (feature `session.launch_curtain`, see [Launch curtain](#launch-curtain-sessionlaunch_curtain)) |
 | POST | `/session/curtain/dismiss` `{}` | Launch; the device that launched the game | LaunchCurtainSnapshot; 409 `not_session_owner` for another device, 409 `no_session` without a curtain |
+| POST | `/session/auto-rate-check` | Launch apps | One video-port check for a paired idle page. 400 for invalid parameters, 503 when unavailable or busy. |
 | GET | `/session/launch-monitors` | Launch and Keyboard | LaunchMonitors (feature `session.launch_monitor`, see [Monitors for a launch](#monitors-for-a-launch-sessionlaunch_monitor)). 403 `permission_required`, 503 `temporarily_unavailable` while Windows cannot list its monitors |
 | GET | `/session/privacy-curtain` | View or Launch | PrivacyCurtainStatus (feature `session.privacy_curtain`, see [Physical monitor privacy curtain](#physical-monitor-privacy-curtain-sessionprivacy_curtain)) |
 | POST | `/session/privacy-curtain` `{"mode": "off" \| "blank" \| "poster"}` | Launch | PrivacyCurtainStatus; 400 `invalid_request` for unknown fields or modes |
@@ -347,7 +349,7 @@ Only asking for the game shares: `/resume`, or a `/launch` of a Resume tile. Any
 
 **Radeon profile (`radeon.profile`).** An app with `radeon-profile` set (see [Radeon settings per game](configuration.md#radeon-settings-per-game)) puts `radeon_profile` in the owner's Session: `profile` (`competitive`, `smoothness`, `quality` or `custom`), `state` (`applying`, `applied` or `failed`), `settings` (the ids written, which go back when the session ends) and, when something was left out or failed, `message`. A failed profile does not stop the launch: the game runs without it, the host log names the setting with `ERROR`, and the session shows `failed` with the reason. The profile goes through the same journaled path as `POST /radeon/settings` and is restored by the same session-end hooks. It needs no `host_control` on the device: the app's config is the consent.
 
-**Guests from other devices (`session.guests`).** Listed while the host's `guest_join` is not `off` ([Guests from other devices](multiclient.md)). A paired device that resumes the running game of another device, or launches its app, is that device's guest: its `/launch` or `/resume` waits while the owner decides (up to 45 s under `ask`), then succeeds or fails with the reason as its `status_message`. The routes below need View or Launch. Every caller reads the list; answering and managing need the owner device or **Host control**, otherwise 409 `not_session_owner`.
+**Guests from other devices (`session.guests`).** Listed while the host's `guest_join` is not `off` ([Guests from other devices](multiclient.md)). A paired device that resumes the running game of another device, or launches its app, is that device's guest: its `/launch` or `/resume` waits while the owner decides (up to 45 s under `ask`), then succeeds or fails with the reason as its `status_message`. The routes below need View or Launch. Every caller reads the list. Answering and managing need the owner device or **Host control**, otherwise 409 `not_session_owner`. While a device plays as a guest, [guest permissions](multiclient.md#what-a-guest-may-do) limit both screens, even if its pairing grants Host control.
 
 | Method | Path | Body | Result |
 |---|---|---|---|
@@ -369,7 +371,9 @@ Only asking for the game shares: `/resume`, or a `/launch` of a Resume tile. Any
 
 GuestInvites is `{"links": [{"id", "permission", "created", "expires"}], "friends": [{"uuid", "name", "permission", "until"}], "max_links", "default_seconds"}`; the link itself is answered only once, when it is made. A device paired from an invite holds List and View plus its permission's input, never Launch; its `/launch` or `/resume` may only join a game another device plays, always asks the player, and otherwise fails with "You can only join a game someone is playing on this PC". It sees only that game, under its usual app id: `/library`, `/applist`, `/coop` and `/hub/snapshot` leave every other one out, and `/appasset` and `/hub/covers/{app_id}` answer 404 for it. While nobody plays, or the game runs in the background, the lists are empty. Its `/serverinfo` names the game in `currentgame` and `currentgameuuid`, which other devices read only of their own game, so an app that reads the lists again when those change stays right.
 
-SessionGuests is `{"policy", "default_permission", "manage", "you", "asking"?, "owner", "max_guests", "version", "keyboard_mouse", "guests": [{"id", "name", "permission", "streaming", "since", "expires"}], "waiting": [{"id", "name", "seconds_left"}]}`. A permission is `view`, `controller` or `controller-keyboard-mouse`; any other is 422 `invalid_value`. `you` is the caller's own guest id, `asking` its own join request while that waits for an answer (host 8.0.2 and later), `keyboard_mouse` the guest holding them (null: the owner), `version` changes with every change, and `since` and `expires` are Unix seconds. An id no longer there is 404 `not_found`. Clients poll it about every 2 s while streaming, only while the feature is listed. When the host ends a guest's stream (kick, block, expiry, the game ending), the device's `/serverinfo` `RustHostLastFailure` says why, for example "The player removed you from the game".
+The optional `quiet` field defaults to false. It is true only for a device that may manage guests, when guest joining is off, no guest or request is listed, and the PC has no open invite or paired invited device. Other devices always see false. A client with [guest notifications](control-messages.md#0x555f-guests-changed-1-byte) can then wait for a change before reading again. Opening an invite from the console wakes it even while guest joining is off. The field grants no permissions.
+
+SessionGuests is `{"policy", "default_permission", "manage", "quiet"?, "you", "asking"?, "owner", "max_guests", "version", "keyboard_mouse", "guests": [{"id", "name", "permission", "streaming", "since", "expires"}], "waiting": [{"id", "name", "seconds_left"}]}`. A permission is `view`, `controller` or `controller-keyboard-mouse`; any other is 422 `invalid_value`. `you` is the caller's own guest id, `asking` its own join request while that waits for an answer (host 8.0.2 and later), `keyboard_mouse` the guest holding them (null: the owner), `version` changes with every change, and `since` and `expires` are Unix seconds. An id no longer there is 404 `not_found`. Clients poll it about every 2 s while streaming, only while the feature is listed. When the host ends a guest's stream (kick, block, expiry, the game ending), the device's `/serverinfo` `RustHostLastFailure` says why, for example "The player removed you from the game".
 
 **Couch menu (`session.couch_menu`).** `POST /session/couch-menu` with `{"open": true}` opens the menu the host draws into the caller's own live stream, and `{"open": false}` closes it ([Couch menu](configuration.md#couch-menu)). It is idempotent and answers `{"open"}`, whether the menu is open now. The body takes no other field. Without a live stream of its own the caller gets 409 `no_session`; a stream that can't show the menu (the menu off for it, a stream too small, or its control stream not connected yet) gets 503 `temporarily_unavailable` with the reason. The feature is listed only to a device with View or Launch whose `couch_menu` setting, the host's or its own, is on.
 
@@ -756,13 +760,13 @@ POST /api/native/v1/audio/party
 
 - Requires a live stream for the caller (`409 no_session` when idle) and rejects unknown fields or out-of-range values with `400 invalid_request`.
 - Any live participant may update `own_mix` and `slot_updates` for their own stream.
-- Only the session owner (or a device with Host control) may change `host_output_mode`; a guest attempting to set `host_output_mode` receives `409 not_session_owner` with zero host speaker side effects. All writes return the updated `PartyAudioState` and broadcast `0x554C StateSync` to opted-in streams.
+- Only the session owner may change `host_output_mode`. A guest attempting to set `host_output_mode` receives `409 not_session_owner` with zero host speaker side effects. All writes return the updated `PartyAudioState` and broadcast `0x554C StateSync` to opted-in streams.
 
 ## Files
 
 File transfer lets a paired device send files to the PC and fetch them back. It needs the host's `file_transfer` setting (off by default) and the device's Upload files or Download files bit, which no device has until the console grants it. Both are read on every request and every 250 ms while a transfer runs: turning either off ends a running upload with `403` and deletes its `.part` file, and ends a running download before its last byte. Files go to and come from `file_transfer_dir`, or the signed-in user's `Downloads\Rubylight` when that is empty, and are read and written as that Windows user.
 
-While a stream runs or starts, uploads and downloads together move at `file_transfer_stream_mbps` (50 Mbit/s by default; 0 for full speed); the rate is read again every 250 ms. Otherwise they run at full speed.
+While a stream runs or starts, uploads and downloads share `file_transfer_stream_mbps` (50 Mbit/s by default, 0 for full speed) with shared folders and clipboard image and file transfers over HTTPS. This includes clipboard pictures even when ordinary file transfer is off. The host checks the rate every 250 ms. Otherwise transfers run at full speed. Nightjar allows 30 seconds without progress while downloading a clipboard image or file range. The stream can show progress for longer copies, except during direct display conversion, where a banner would interrupt the video path.
 
 ```http
 GET /api/native/v1/files
@@ -925,13 +929,25 @@ Listed while the host's `launch_curtain` is on (off by default). A launch that s
 
 Listed for devices with View or Launch. Reads and toggles the host's physical monitor privacy curtain (`off`, `blank`, or `poster`), which covers physical monitors with a topmost `WDA_EXCLUDEFROMCAPTURE` window hidden from stream capture.
 
-- `GET /session/privacy-curtain` returns `mode` (`off`, `blank`, `poster`), `active`, `emergency_dismissed`, `can_toggle`, and `monitors_covered`.
+- `GET /session/privacy-curtain` returns `mode` (`off`, `blank`, `poster`), `active`, `emergency_dismissed`, `can_toggle`, `monitors_covered`, `monitors_total`, and `coverage_complete`. The total counts physical monitors including those excluded to protect capture. A zero total means no verified physical targets. Only a nonzero, fully covered set makes both `active` and `coverage_complete` true. A requested mode may remain set during partial coverage. Older hosts omit both new fields and their `active` only indicates some coverage.
 - `POST /session/privacy-curtain` with `{"mode": "off" | "blank" | "poster"}` (strict request schema, unknown fields return `400 invalid_request`; requires Launch permission) updates the active session's curtain mode live and returns the updated `PrivacyCurtainStatus`.
 
 ```json
 { "mode": "off", "active": false, "emergency_dismissed": false,
-  "can_toggle": false, "monitors_covered": 0 }
+  "can_toggle": false, "monitors_covered": 0, "monitors_total": 0, "coverage_complete": false }
 ```
+
+## Check the Auto bitrate (`session.auto_rate_check`)
+
+A paired PC advertises `AutoRateCheckVersion=1` in serverinfo when adaptive bitrate is on. The native feature is listed to a device allowed to launch. Older clients need no change.
+
+An idle foreground page on the local network may POST `{"wanted_kbps":28284,"link_mbps":0}` to `/session/auto-rate-check`. The first number is the total conventional stream budget, from 4,000 to 200,000 kbps. The optional second number is the port speed the client will report at launch, or zero. The [reply](../client/protocol/native-api/tests/fixtures/auto_rate_check.json) gives a one-use ticket, the video UDP port and the test rate. Use the IP of the authenticated connection.
+
+The [wire definitions](../client/protocol/native-api/src/auto_rate_check.rs) cover both paths. The client sends Hello, retries it once if needed and must echo the host's random challenge from the same endpoint. At launch it stops before the data transfer if the first round trip leaves too little time for another round trip and 160 ms of data. The host then paces numbered packets for up to 230 ms. Only the matching device may report measured kbps, zero if the requested budget fits, or cancel. A single stall or missing evidence produces no decision. The host allows one check at a time and budgets page and launch traffic separately, each up to 16 MiB per device per minute and at least five seconds between checks. Starting any stream preempts idle work.
+
+An eligible new `/launch` may include `rlAutoRateKbps`, `rlAutoRateLink`, `rlAutoRatePath` (`local`, `remote` or `mobile`) and the page's `rlAutoRateTicket` for the same PC and path. Network identifiers stay on the client. A successful check covers an equal or lower request, an overloaded one an equal or higher request. The answer expires in 60 seconds or after one launch.
+
+Without an applicable result, remote routes and routes with an early network cut on the last stream may receive `<autoRateCheck>port:kbps:ticket</autoRateCheck>` in the successful launch response. Only the named pending stream may use it, before RTSP. The client allows at most 300 ms. Uncapped mobile checks use at most 32,000 kbps, under one MB. An absent, late or uncertain result leaves launch unchanged. An overloaded result can lower the first encoder rate while preserving the original ceiling.
 
 ## Monitors for a launch (`session.launch_monitor`)
 
@@ -1100,7 +1116,9 @@ The caller's stream is the one its device plays or watches; without one, `sessio
 | `sound_unavailable` | The host cannot capture its sound, sends silence and retries |
 | `app_sound_missing` | The audio source is one app only, and the host has not found it or cannot capture it |
 | `sound_not_connected` | The client's audio ping never reached the host |
-| `controller_driver` | The virtual gamepad driver is missing or refuses the host |
+| `controller_unavailable` (formerly `controller_driver`) | Virtual controllers unavailable without a specific cause |
+| `controller_admin` | Virtual controllers require administrator rights on the PC |
+| `controller_repair` | The virtual gamepad driver is missing, broken or repeatedly refuses the host |
 | `input_not_ready` | The host has no input path for the stream, or not for its controllers yet |
 | `input_blocked` | Windows refuses the injected input (mostly the lock screen or a permission prompt) |
 | `input_not_allowed` | The device sends input its permissions do not allow |

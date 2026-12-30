@@ -27,6 +27,7 @@ mod encoder_tests;
 pub mod first_picture;
 pub(crate) mod frame_warp;
 mod frame_warp_prior;
+#[cfg_attr(target_os = "macos", path = "stream/game_audio/macos.rs")]
 mod game_audio;
 mod hdr;
 pub(crate) mod hdr_picture;
@@ -651,7 +652,10 @@ impl ControlSeqMemory {
 /// the wired-LAN default was taken from a link hint that described the path
 /// just left, so it lapses back to the configured share on the new path.
 fn restart_on_new_path(s: &Session, c: &Config) {
-    s.new_network_path();
+    if !s.new_network_path() {
+        s.request_host_keyframe();
+        return;
+    }
     let scope = crate::video_send::link_watch::RouteScope::of(s.client_ip());
     let remote_unknown = scope.is_wan() && s.client_link_mbps() == 0;
     s.set_remote_unknown_link(remote_unknown);
@@ -689,7 +693,7 @@ pub(in crate::stream) fn restart_roamed_session(h: &Shared, s: &Session) {
         );
         h.config.read().unwrap().clone()
     });
-    restart_on_new_path(s, &config);
+    restart_on_new_path(s, &config::video_config(s, config));
 }
 /// Whether the link-aware FEC default applies to a stream: a measured wired
 /// hint from the client and a direct, physical Ethernet route on the host,
@@ -824,7 +828,7 @@ fn rebuild_congestion(
 /// (`rtsp::max_bitrate_kbps_for`: 2 Gbps for hardware codecs, 8 Gbps for PyroWave);
 /// AMF and NVENC clamp further to the GPU driver's own ceiling.
 fn max_bitrate_kbps(s: &Session, c: &Config) -> u32 {
-    config::max_bitrate_kbps(s.config.codec, c)
+    config::max_bitrate_kbps(&s.config, c)
 }
 /// The local address a client's datagrams arrived on, for logs.
 fn describe_local(local: Option<IpAddr>) -> String {
@@ -915,7 +919,10 @@ impl Media {
         let workers_stop = Arc::new(AtomicBool::new(false));
         // A microphone port taken by another program only costs the microphone.
         let mut mic_wake = None;
-        let mic = crate::network::udp((bind, ports.mic).into())
+        let mic = if cfg!(target_os = "macos") {
+            None
+        } else {
+            crate::network::udp((bind, ports.mic).into())
             .and_then(|socket| {
                 let (wake_tx, wake_rx) = wake_pair()?;
                 let counters = crate::mic::spawn_with_wake(
@@ -930,7 +937,8 @@ impl Media {
             .inspect_err(|error| {
                 tracing::warn!(port = ports.mic, error = %format!("{error:#}"), "client microphones unavailable")
             })
-            .ok();
+            .ok()
+        };
         let control_wake = Arc::new(control_wake);
         h.controller_sessions
             .set_wake(Arc::downgrade(&control_wake));
@@ -1002,6 +1010,9 @@ impl Media {
                             loop {
                                 match socket.receive(&mut b) {
                                     Ok((n, peer, local)) => {
+                                        if !is_audio && crate::auto_rate::receive(&ping_host, socket, &b[..n], peer, local) {
+                                            continue;
+                                        }
                                         if rubylight_protocol::wifi_keepawake::is_datagram(&b[..n])
                                         {
                                             continue;
@@ -1124,7 +1135,10 @@ impl Media {
     ) -> Result<(&'a mut Arc<Source>, Arc<capture::Consumer>)> {
         let switch_scope = Self::switch_scope(h, s, c, prepared);
         let latest = latest.insert(self.capture(
+            #[cfg(not(target_os = "macos"))]
             s.config.hdr,
+            #[cfg(target_os = "macos")]
+            s,
             c,
             butterpollo_media_policy::framegen::Rate(s.config.fps_millihz()),
             &s.launch.id,
@@ -1145,7 +1159,8 @@ impl Media {
         encoder: &mut Option<Encoder>,
         rtx_hdr_peak: Option<u16>,
     ) -> Result<()> {
-        let stream = s.effective_config();
+        let mut stream = s.effective_config();
+        stream.bitrate_kbps = s.bitrate.load(Ordering::Acquire);
         let started = Instant::now();
         let created = wb::new_encoder_gpu(&stream, first, c, &s.launch.warnings, true)?;
         // Tells a slow first stream after a host start apart: the conversion's shaders, or the

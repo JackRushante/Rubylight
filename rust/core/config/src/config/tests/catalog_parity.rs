@@ -23,6 +23,7 @@ fn config_default_snapshot_covers_all_generated_typed_accessors() {
     assert_eq!(c.webrtc_port(), WEBRTC_PORT);
     assert_eq!(c.webrtc_media_port(), WEBRTC_MEDIA_PORT);
     assert!(!c.dsu_server_lan());
+    assert!(c.enable_remote_monitor());
     assert_eq!(c.remove_remote_monitor(), RemoveRemoteMonitor::Never);
     assert_eq!(c.remote_takeover_confirm(), RemoteTakeoverConfirm::Always);
     assert!(c.auto_dualsense_features());
@@ -40,6 +41,7 @@ fn config_default_snapshot_covers_all_generated_typed_accessors() {
     assert_eq!(c.nucleus_coop_players(), 4);
     assert_eq!(c.game_exit_grace_secs(), 5);
     assert_eq!(c.privacy_curtain_mode(), PrivacyCurtainMode::Off);
+    assert!(!c.privacy_curtain_required());
     assert!(!c.gamescope());
     assert!(!c.gamescope_close_steam());
     assert!(!c.steam_big_picture());
@@ -98,7 +100,7 @@ fn generated_tables_match_settings_toml_counts_and_uniqueness() {
             toml_restarts.insert(key);
         }
     }
-    assert_eq!(toml_keys.len(), 306);
+    assert_eq!(toml_keys.len(), 311);
 
     let generated_overrides: BTreeSet<&str> = super::super::catalog_gen::OVERRIDE_ALLOWED
         .iter()
@@ -109,7 +111,7 @@ fn generated_tables_match_settings_toml_counts_and_uniqueness() {
         super::super::catalog_gen::OVERRIDE_ALLOWED.len()
     );
     assert_eq!(generated_overrides, toml_overrides);
-    assert_eq!(generated_overrides.len(), 140);
+    assert_eq!(generated_overrides.len(), 141);
     for key in &generated_overrides {
         assert!(override_allowed(key), "{key}");
         assert!(!retired_name(key), "{key} is retired yet overridable");
@@ -196,5 +198,14 @@ fn steam_stick_touch_accepts_only_whole_percentages_through_thirty() {
             "{value}"
         );
         assert_eq!(config.steam_stick_touch_threshold(), valid.unwrap_or(10));
+    }
+}
+
+#[test]
+fn playnite_fullscreen_accepts_automatic_and_saved_booleans() {
+    for value in ["auto", "true", "false", "invalid"] {
+        let config =
+            Config::parse(&format!("playnite_fullscreen_entry_enabled = {value}")).unwrap();
+        assert_eq!(config.validate_catalog_values().is_ok(), value != "invalid");
     }
 }

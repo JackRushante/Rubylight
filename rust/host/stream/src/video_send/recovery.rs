@@ -155,7 +155,7 @@ pub(crate) struct Pace {
     /// does not report its port's speed (a roam forgets it), and for a stream whose
     /// pictures would only sometimes fit ([`network_pacing::recv_burst_suits`]).
     pub burst_bps: Option<u64>,
-    /// Under fixed pacing, the pace when this picture cannot burst (#291, #339).
+    /// Under fixed pacing, the pace of a recovery picture that cannot burst (#291, #339).
     pub fixed_cap_bps: Option<u64>,
 }
 
@@ -165,42 +165,6 @@ pub(crate) struct PicturePace {
     pub bps: u64,
     pub capped_bps: Option<u64>,
     pub receiver_limited: bool,
-    tail: Option<network_pacing::FixedTail>,
-}
-
-impl PicturePace {
-    /// Only a receiver-limited picture that sped up partway has both rates.
-    pub(crate) fn opening_bps(&self) -> u64 {
-        self.capped_bps
-            .filter(|_| self.receiver_limited)
-            .unwrap_or(self.bps)
-    }
-
-    /// Keep the smaller batch size. Only the spacing of the remaining batches changes.
-    pub(crate) fn after_batch(
-        &mut self,
-        receiver: &mut network_pacing::RecvBurst,
-        pacer: &network_pacing::Pacer,
-        stride: usize,
-        overhead: usize,
-        packets: usize,
-        sent: usize,
-    ) {
-        if self.tail.is_none() {
-            return;
-        }
-        // Even a refusal that parity covers is a reason to keep the cap.
-        // Smaller datagrams can still cost a whole page each on Android.
-        if sent != packets || stride < 1408 {
-            self.tail = None;
-            return;
-        }
-        let wire_bytes = packets * (stride + overhead);
-        if let Some(rate) = receiver.admit_tail(&mut self.tail, pacer, wire_bytes) {
-            self.capped_bps = Some(self.bps);
-            self.bps = rate;
-        }
-    }
 }
 
 /// Static per-stream pacing configuration read once at sender startup instead
@@ -227,6 +191,16 @@ impl PacingConfig {
                 config.packet_pacing(),
                 PacketPacing::Auto | PacketPacing::Always
             ),
+        }
+    }
+
+    /// The receive buffer the sending rate keeps to. `packet_pacing = off` means off (#476), as it
+    /// does for the slower pace after a loss (`Config::keyframe_loss_pacing`).
+    pub(crate) fn recv_buf_kib(self, reported: u32) -> u32 {
+        if self.manual_pacing_kbps > 0 || self.wan_pacing {
+            reported
+        } else {
+            0
         }
     }
 }
@@ -390,7 +364,8 @@ pub(crate) fn raised_kbps(
     let pace = preview_pace_with(session, pacing, &ordinary, period, peer, route);
     // `needed` is for the session's bitrate, which a client's own FEC share
     // keeps above the encoder's: the longer time of the two.
-    // A larger picture may no longer fit the receiver's fast burst.
+    // A fixed rate counts with the receive budget too, which only recovery pictures keep to: that
+    // raises a calm game's bitrate a little less than it could.
     let bps = pace.fixed_cap_bps.unwrap_or(pace.bps);
     network_pacing::raised_kbps(bitrate, pace.needed, bps, period)
 }
@@ -500,7 +475,7 @@ fn select_with_outer(
     let base = network_pacing::apply_recv_buf_pace_cap(
         uncapped,
         pacing.manual_pacing_kbps,
-        session.config.client_recv_buf_kib,
+        pacing.recv_buf_kib(session.config.client_recv_buf_kib),
         bitrate,
         needed,
     );
@@ -533,8 +508,8 @@ fn select_with_outer(
 
 /// The sender thread and the inline sender charge the same receive window.
 /// Under automatic pacing only selected ordinary pictures can burst. A fixed
-/// limit permits a burst up to that rate for any picture the receiver can fit,
-/// even on an unknown link. Unknown-size slices keep the lower pace.
+/// limit is the rate of every ordinary picture; a recovery picture leaves at it
+/// when the receiver can fit it, even on an unknown link.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn picture_pace(
     session: &Session,
@@ -546,6 +521,15 @@ pub(crate) fn picture_pace(
     recv_burst: &mut network_pacing::RecvBurst,
     pacer: &mut network_pacing::Pacer,
 ) -> PicturePace {
+    // Only recovery pictures keep to the receive budget. Ordinary ones held to it missed their
+    // refresh, and no fewer of them were lost (#476).
+    if pace.fixed_cap_bps.is_some() && !recovery_frame {
+        return PicturePace {
+            bps: session.keyframe_loss_bps(pace.bps, pace.safe, wire_frame, idr),
+            capped_bps: None,
+            receiver_limited: false,
+        };
+    }
     let (base, burst_bps) = match pace.fixed_cap_bps {
         Some(cap) => (cap, Some(pace.bps)),
         None => (pace.bps, pace.burst_bps.filter(|_| !recovery_frame)),
@@ -572,16 +556,10 @@ pub(crate) fn picture_pace(
         chosen => chosen,
     };
     let receiver_limited = pace.fixed_cap_bps.is_some() && burst_bps.is_none();
-    let tail = if receiver_limited && !recovery_frame && bps == base {
-        wire_bytes.and_then(|wire| recv_burst.fixed_tail(wire, pace.bps))
-    } else {
-        None
-    };
     PicturePace {
         bps,
         capped_bps: burst_bps.map(|_| base),
         receiver_limited,
-        tail,
     }
 }
 
@@ -591,7 +569,7 @@ pub(crate) fn report_selected_pacing(
     route: Link,
     bps: u64,
     pace: Pace,
-    configured_kbps: i64,
+    pacing: PacingConfig,
     reported_pacing: &mut Option<u64>,
 ) {
     // The rolling receive budget does not change the configured ceiling.
@@ -601,13 +579,14 @@ pub(crate) fn report_selected_pacing(
         bps
     };
     let needed = pace.needed;
+    let configured_kbps = pacing.manual_pacing_kbps;
     network_pacing::report_rate(&session.launch.warnings, bps, needed, configured_kbps);
     if *reported_pacing != Some(bps) {
         let recv_buf_cap_bps = if configured_kbps > 0 {
             pace.fixed_cap_bps
         } else {
             network_pacing::recv_buf_pace_cap_bps(
-                session.config.client_recv_buf_kib,
+                pacing.recv_buf_kib(session.config.client_recv_buf_kib),
                 session.paced_bitrate(),
                 needed,
             )

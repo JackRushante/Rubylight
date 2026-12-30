@@ -1,4 +1,4 @@
-import { linuxHost } from './platform';
+import { linuxHost, windowsHost, macHost, posixHost } from './platform';
 import type { Metadata, PowerStatus } from './api';
 
 export type Tone = 'neutral' | 'ok' | 'warn' | 'danger';
@@ -52,16 +52,28 @@ const CAPTURE: Record<string, string> = {
   amd: 'AMD Direct Capture',
 };
 
+const ENCODER_HELP = macHost
+  ? undefined
+  : 'Check Video encoder and Graphics card in Encoder settings: Automatic suits most PCs. If both are right, update or reinstall the graphics driver.';
+
 function encoder(meta: Metadata): Check {
   const base = { id: 'encoder', title: 'Video encoder', href: '/settings/picture', settings: 'Encoder settings' };
   const status = meta.encoder_status;
   const warning = meta.warnings?.find((warning) => warning.code === 'video_encoder');
+  const pause = meta.warnings?.find((item) => item.code === 'encoder_crash_amd');
+  if (pause && warning?.message === pause.message) {
+    return {
+      ...base, tone: 'danger', state: 'Paused', blocking: true,
+      headline: 'AMD video is paused', text: pause.message,
+      fix: { kind: 'retry', label: 'Try again', code: pause.code },
+    };
+  }
   if (warning) {
     return {
       ...base, tone: 'danger', state: 'Retrying', blocking: true,
       headline: 'The video encoder can’t start',
       text: 'The video encoder could not start. Rubylight keeps retrying.',
-      help: 'Check Video encoder and Graphics card in Encoder settings: Automatic suits most PCs. If both are right, update or reinstall the graphics driver.',
+      help: ENCODER_HELP,
       detail: warning.message,
     };
   }
@@ -82,7 +94,7 @@ function encoder(meta: Metadata): Check {
       blocking: true,
       headline: 'No video encoder',
       text: 'No video encoder available. Rubylight keeps retrying.',
-      help: 'Check Video encoder and Graphics card in Encoder settings: Automatic suits most PCs. If both are right, update or reinstall the graphics driver.',
+      help: ENCODER_HELP,
     };
   }
   const full = yuv444(status.yuv444);
@@ -121,7 +133,7 @@ function virtualDisplay(meta: Metadata): Check {
   if (driver.ready) {
     return on
       ? { ...base, tone: 'ok', state: 'Ready', headline: 'Ready', text: 'Streams use a virtual display.' }
-      : { ...base, tone: 'neutral', state: 'Off', headline: 'Off', text: 'The driver is ready. Streams use a physical display.' };
+      : { ...base, tone: 'neutral', state: 'Off', headline: 'Off', text: macHost ? 'Streams use a physical display.' : 'The driver is ready. Streams use a physical display.' };
   }
   if (driver.capable) {
     return {
@@ -177,14 +189,17 @@ function capture(meta: Metadata): Check {
   const backend = status.configured_backend || 'auto';
   const method = backend === 'auto'
     ? 'Rubylight picks the capture method by itself.'
-    : !linuxHost && backend === 'idd-push'
+    : windowsHost && backend === 'idd-push'
       ? `Prefers ${CAPTURE[backend]} on Rubylight virtual displays, with Windows capture as fallback.`
       : `Uses ${CAPTURE[backend] ?? 'the configured capture method'}.`;
   if (status.error) {
     return {
       ...base, tone: 'danger', state: 'Error', blocking: true, headline: 'Displays can’t be read',
-      text: linuxHost ? 'The desktop did not list any displays.' : "Windows didn't list this PC's displays.", detail: status.error,
+      text: posixHost ? 'The desktop did not list any displays.' : "Windows didn't list this PC's displays.", detail: status.error,
     };
+  }
+  if (status.permission) {
+    return { ...base, tone: 'danger', state: 'Not allowed', blocking: true, headline: 'macOS doesn’t allow streaming yet', text: status.permission };
   }
   const displays = monitors(meta);
   if (displays && status.game_mode) {
@@ -251,7 +266,7 @@ const WARNING_TITLES: Record<string, string> = {
   codec_support: 'Codecs missing',
   games_uncapped: 'No frame limiter for games',
   pyrowave_check: 'Codecs missing',
-  firewall_blocked: linuxHost ? 'A firewall blocks Rubylight' : 'Windows Firewall blocks Rubylight',
+  firewall_blocked: posixHost ? 'A firewall blocks Rubylight' : 'Windows Firewall blocks Rubylight',
   webrtc_server: 'Browser streaming can’t start',
   update_failed: 'The automatic update failed',
   display_driver_not_updated: 'The virtual display driver is not set up for this version',
@@ -265,6 +280,7 @@ const WARNING_TITLES: Record<string, string> = {
   work_encoder: 'Work uses the processor',
   encoder_crash_focus: 'Static area sharpening is off',
   encoder_crash_codec: 'A codec is left out',
+  encoder_crash_amd: 'AMD video is paused',
 };
 
 /** Where a warning's setting is, or what there is to know about it. */
@@ -286,8 +302,15 @@ export const warningKey = (warning: { code: string; message: string }) => `${war
 
 /** The checks; with the wake status, also whether devices can wake this PC. */
 export function hostChecks(metadata: Metadata, power?: PowerStatus | null): Check[] {
-  const wake = power ? wakeCheck(power) : null;
-  return [encoder(metadata), virtualDisplay(metadata), audio(metadata), capture(metadata), ...(wake ? [wake] : [])];
+  const wake = power && !macHost ? wakeCheck(power) : null;
+  const checks = [encoder(metadata), virtualDisplay(metadata), audio(metadata), capture(metadata)];
+  if (macHost && metadata.capture_status.input_denied) {
+    checks.push({
+      id: 'accessibility', title: 'Input', tone: 'warn', state: 'Not allowed', headline: 'Input devices',
+      text: 'Check that Rubylight is allowed in System Settings, Privacy & Security, Accessibility.',
+    });
+  }
+  return wake ? [...checks, wake] : checks;
 }
 
 export const isProblem = (check: Check) => check.tone === 'warn' || check.tone === 'danger';
@@ -298,6 +321,8 @@ const rank = (check: Check) => (check.blocking ? 0 : check.fix ? 1 : check.warni
 /** What needs a look, the one Home leads with first; `dismissed` holds `warningKey`s. */
 export function problems(metadata: Metadata, power?: PowerStatus | null, dismissed: string[] = []): Check[] {
   const warnings = hostWarnings(metadata)
+    .filter((warning) => warning.code !== 'encoder_crash_amd'
+      || !metadata.warnings?.some((item) => item.code === 'video_encoder' && item.message === warning.message))
     .filter((warning) => !dismissed.includes(warningKey(warning)))
     .map((warning): Check => ({
       id: `warning:${warning.code}`,

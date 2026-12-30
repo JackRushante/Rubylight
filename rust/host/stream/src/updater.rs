@@ -1,6 +1,6 @@
 //! Only release metadata from our fixed GitHub repository can select an installer.
-//! Installation is limited to the installed service (Windows) or a release package (Linux) and
-//! serialized with launches.
+//! Only a Windows service, Linux release package or signed Mac app can install updates.
+//! Installation is serialized with launches.
 use crate::state::Shared;
 use anyhow::{Context, Result, bail};
 use butterpollo_session::version::newer;
@@ -27,16 +27,19 @@ use package as platform;
 pub use package::install_as_root;
 #[cfg(windows)]
 use setup as platform;
+#[cfg(target_os = "macos")]
+#[path = "updater/macos.rs"]
+mod platform;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use release::MAX_INSTALLER;
 pub(crate) use release::REPOSITORIES;
 use release::client_with;
 pub use release::{Installer, client, installer, release_list};
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_os = "macos"))))]
 use warnings::setup_failure;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use warnings::{AUTOMATIC_ATTEMPT, FAILED_VERSION, LAST_CHECK, restart_warning};
 pub use warnings::{
     DISPLAY_DRIVER, GAMEPAD_DRIVER, RESTART_WINDOWS, UPDATE_FAILED, remember_check,
@@ -48,7 +51,7 @@ use warnings::{
 
 #[cfg(all(test, windows))]
 use download::remove_downloads;
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 use download::{
     DRIVERS_MAY_BE_NEWER, DownloadPaused, InstallerRejected, arrived, hash_prefix,
     prepare_download, remove_legacy_downloads, resumable, resumes, stale_transactions, transfer,
@@ -67,7 +70,7 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
-/// The host installs its own updates: an installed Windows service or a Linux release package.
+/// Whether this installation can update itself.
 pub fn install_supported(h: &Shared) -> bool {
     platform::supported(h)
 }
@@ -615,7 +618,7 @@ fn poll_with(h: &Shared, hashed: Option<Hashed>, hash: &dyn Fn(&std::path::Path)
 /// so the service leaves a starting setup alone and ends the update as failed
 /// only when setup stopped without taking over (`update_recovery`). The drivers that the record
 /// `before` it names as not set up still are not.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(target_os = "macos"))))]
 fn installing_record(
     version: &str,
     install: &Path,
@@ -638,5 +641,5 @@ fn installing_record(
     record
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests;

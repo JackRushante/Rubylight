@@ -14,6 +14,7 @@ use rubylight_native_api::doctor::{
 };
 use rubylight_native_api::error::ErrorCode;
 
+use crate::session::LeftBitrate;
 use crate::session::Warning;
 use butterpollo_media_policy::hdr_picture::Screen;
 
@@ -32,8 +33,6 @@ const PROBLEMS: &[(&str, HostProblem)] = &[
     ("audio_game_only", HostProblem::AppSoundMissing),
     ("audio_route", HostProblem::SoundUnavailable),
     ("audio_ping", HostProblem::SoundNotConnected),
-    ("input_gamepad", HostProblem::ControllerDriver),
-    ("input_gamepad_driver", HostProblem::ControllerDriver),
     ("input_initialization", HostProblem::InputNotReady),
     ("input_injection", HostProblem::InputBlocked),
     ("input_permission_controller", HostProblem::InputNotAllowed),
@@ -55,6 +54,18 @@ pub fn problems(warnings: &[Warning]) -> Vec<HostProblem> {
         .filter(|(code, _)| warnings.iter().any(|warning| warning.code == *code))
         .map(|&(_, problem)| problem)
         .collect();
+    // A previous lost handle can still be reported while a new open fails.
+    if let Some((_, problem)) = [
+        ("input_gamepad_admin", HostProblem::ControllerAdmin),
+        ("input_gamepad_repair", HostProblem::ControllerRepair),
+        ("input_gamepad_driver", HostProblem::ControllerRepair),
+        ("input_gamepad", HostProblem::ControllerDriver),
+    ]
+    .into_iter()
+    .find(|(code, _)| warnings.iter().any(|w| w.code == *code))
+    {
+        problems.push(problem);
+    }
     problems.sort_unstable();
     problems.dedup();
     problems
@@ -209,8 +220,8 @@ pub fn stepdown_kbps(live_kbps: u32) -> u32 {
 struct BitrateTrial {
     id: String,
     previous_kbps: u32,
-    /// The launch's FEC share inside `previous_kbps` (`Session::client_bitrate`).
-    previous_share: u32,
+    /// What the stream was set to, also where the PC's limit held it lower.
+    left: LeftBitrate,
     applied_kbps: u32,
 }
 
@@ -554,21 +565,16 @@ impl Trials {
         vec![bitrate, keepawake]
     }
 
-    /// Records the step-down the host applied, from `previous_kbps` with the
-    /// launch's FEC share `previous_share` inside it; a trial something else
-    /// replaced is forgotten. Returns its ID.
-    pub fn applied(
-        &mut self,
-        previous_kbps: u32,
-        previous_share: u32,
-        applied_kbps: u32,
-    ) -> String {
+    /// Records the step-down the host applied, from `previous_kbps`, which
+    /// `left` ran at; a trial something else replaced is forgotten. Returns
+    /// its ID.
+    pub fn applied(&mut self, previous_kbps: u32, left: LeftBitrate, applied_kbps: u32) -> String {
         self.issued += 1;
         let id = format!("t-{}", self.issued);
         self.bitrate = Some(BitrateTrial {
             id: id.clone(),
             previous_kbps,
-            previous_share,
+            left,
             applied_kbps,
         });
         id
@@ -586,7 +592,7 @@ impl Trials {
         id
     }
 
-    /// The bitrate an undo returns to, with the launch's FEC share inside it.
+    /// The bitrate an undo returns to, and what the stream is set to for it.
     /// A trial something else replaced is dropped and refused, so the change
     /// that replaced it stays; one the PC's limit (`ceiling_kbps`) now holds
     /// below its old bitrate is refused and kept.
@@ -597,7 +603,7 @@ impl Trials {
         trial_id: Option<&str>,
         live_kbps: u32,
         ceiling_kbps: u32,
-    ) -> Result<(u32, u32), Refusal> {
+    ) -> Result<(u32, LeftBitrate), Refusal> {
         if remedy != RemedyId::BitrateStepdown {
             return Err(Refusal::UnknownRemedy);
         }
@@ -616,7 +622,7 @@ impl Trials {
         if trial.previous_kbps > ceiling_kbps {
             return Err(Refusal::Capped);
         }
-        Ok((trial.previous_kbps, trial.previous_share))
+        Ok((trial.previous_kbps, trial.left))
     }
 
     /// The keep-awake interval an undo returns to (0 when it was off before the trial).
@@ -676,6 +682,8 @@ pub fn snapshot(facts: Facts, trials: &Trials) -> DoctorSnapshot {
         .as_ref()
         .map_or(0, |encoder| encoder.live_bitrate_kbps);
     let streaming = facts.session_active && facts.encoder.is_some();
+    // A guest's grant leaves out Launch too, but whose game it is says more than the missing switch.
+    let may_change = facts.may_change || !facts.owner;
     DoctorSnapshot {
         schema_version: SCHEMA_VERSION,
         session_active: facts.session_active,
@@ -692,14 +700,14 @@ pub fn snapshot(facts: Facts, trials: &Trials) -> DoctorSnapshot {
         },
         eligible_remedies: if streaming {
             let mut remedies = trials.eligible(
-                facts.may_change,
+                may_change,
                 facts.owner,
                 live,
                 facts.ceiling_kbps,
                 facts.live_keepawake_ms,
             );
             remedies.extend(trials.eligible_hdr(
-                facts.may_change,
+                may_change,
                 facts.owner,
                 &facts.problems,
                 &facts.hdr,

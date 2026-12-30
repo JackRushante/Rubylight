@@ -580,20 +580,52 @@ pub fn should_wake(idle_seconds: u32) -> bool {
     idle_seconds >= WAKE_IDLE_SECONDS
 }
 
+/// A launch wake can overwrite the last-input timestamp of a local key
+/// pressed just before SendInput. A changed tick is therefore ambiguous,
+/// even if it matches the wake. Leave the window where the user sees it.
+pub(crate) fn unchanged_since(saved: u32) -> bool {
+    unchanged_input(saved, last_input_tick())
+}
+
+fn unchanged_input(saved: u32, now: Result<u32>) -> bool {
+    now.is_ok_and(|tick| tick == saved)
+}
+
+#[test]
+fn local_key_between_sample_and_wake_batch_prevents_window_restore() {
+    let last = std::cell::Cell::new(11);
+    let saved = last.get();
+    assert!(unchanged_input(saved, Ok(last.get())));
+    let wake_sample = last.get();
+    last.set(29); // Local key after the idle sample.
+    assert!(!unchanged_input(saved, Ok(last.get())));
+    last.set(30); // SendInput overwrites the evidence of the key.
+    assert_eq!((wake_sample, last.get()), (11, 30));
+    assert!(!unchanged_input(saved, Ok(last.get())));
+    assert!(!unchanged_input(
+        saved,
+        Err(anyhow::anyhow!("unknown input"))
+    ));
+}
+
 /// Wake an off console display with the net-zero mouse move the clients use:
 /// a relative +1 then -1, 10 ms apart, on the input desktop. A wrong desktop
 /// or a refused SendInput is logged.
 pub fn wake_console(reason: &str) -> Result<()> {
+    send_wake(reason, false)
+}
+
+fn send_wake(reason: &str, launch: bool) -> Result<()> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
     };
     let idle = idle_seconds().ok();
-    let input = |dx: i32, dy: i32| INPUT {
+    let input = |delta: i32| INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
-                dx,
-                dy,
+                dx: delta,
+                dy: delta,
                 mouseData: 0,
                 dwFlags: MOUSEEVENTF_MOVE,
                 time: 0,
@@ -601,11 +633,13 @@ pub fn wake_console(reason: &str) -> Result<()> {
             },
         },
     };
-    let send = |dx: i32, dy: i32| -> Result<()> {
-        let input = input(dx, dy);
-        // SAFETY: `input` is one initialized INPUT and is copied by SendInput.
-        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
-        anyhow::ensure!(sent == 1, "Windows refused the display wake input");
+    let send = |inputs: &[INPUT]| -> Result<()> {
+        // SAFETY: the initialized slice lives through SendInput.
+        let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+        anyhow::ensure!(
+            sent as usize == inputs.len(),
+            "Windows refused the display wake input"
+        );
         Ok(())
     };
     // The first-frame retry runs on the video session thread, which may own a
@@ -613,9 +647,13 @@ pub fn wake_console(reason: &str) -> Result<()> {
     // stay there after unlock. `on_input_desktop` runs inline when the thread is
     // already there and otherwise on a fresh scoped thread.
     crate::input::on_input_desktop(|| -> Result<()> {
-        send(1, 1)?;
-        std::thread::sleep(Duration::from_millis(10));
-        send(-1, -1)
+        if launch {
+            send(&[input(1), input(-1)])
+        } else {
+            send(&[input(1)])?;
+            std::thread::sleep(Duration::from_millis(10));
+            send(&[input(-1)])
+        }
     })?;
     tracing::info!(
         reason,
@@ -637,7 +675,7 @@ pub fn wake_console_if_idle(reason: &str) -> bool {
         idle_seconds = idle,
         "the console display may be off; waking it before the stream"
     );
-    match wake_console(reason) {
+    match send_wake(reason, true) {
         Ok(()) => true,
         Err(error) => {
             tracing::warn!(reason, error = %format!("{error:#}"), "could not wake the console display");

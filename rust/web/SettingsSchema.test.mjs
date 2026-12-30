@@ -23,6 +23,12 @@ const settings = new Map(schema.settings.map(setting => [
 ]));
 const categoryOf = setting => schema.categories.find(category => category.id === setting.category);
 
+test('stream setup settings say when a change takes effect', () => {
+  for (const key of ['frame_pacing', 'bitrate_adaptation', 'packet_pacing']) {
+    assert.match(settings.get(key).details, /reconnect|next connection/i, key);
+  }
+});
+
 test('Linux keeps shared encoder IDs and window matching, with a private close default', async () => {
   const { linuxSettings } = await server.ssrLoadModule('/src/lib/schema/linux.ts');
   const linux = new Map(linuxSettings(parts).map(setting => [setting.key, setting]));
@@ -42,6 +48,24 @@ test('Linux keeps shared encoder IDs and window matching, with a private close d
   assert.equal(linux.get('capture_window_closed').default, 'end');
   assert.equal(own.get('capture_window_closed').default, 'display');
   assert.equal(linux.has('capture_window_frame'), false);
+});
+
+test('Linux alone offers its Gamescope and its GPU priority', async () => {
+  const { linuxSettings, linuxOnly } = await server.ssrLoadModule('/src/lib/schema/linux.ts');
+  const { macSettings } = await server.ssrLoadModule('/src/lib/schema/macos.ts');
+  const linux = new Map(linuxSettings(parts).map(setting => [setting.key, setting]));
+  const mac = new Set(macSettings(parts).map(setting => setting.key));
+  for (const [key, place, choices] of [
+    ['gamescope_provider', ['library', 'App behavior'], ['auto', 'system']],
+    ['stream_gpu_priority', ['encoders', 'Encoder'], ['auto', 'normal', 'high']],
+  ]) {
+    const setting = linux.get(key);
+    assert.deepEqual([setting.category, setting.group], place);
+    assert.deepEqual(setting.control.options.map(option => option.value), choices);
+    assert.equal(setting.default, 'auto');
+    assert.equal(setting.visibleWhen, undefined);
+    assert.ok(linuxOnly(key) && !settings.has(key) && !mac.has(key), key);
+  }
 });
 
 test('Linux offers limits only for sources it can sync', async () => {
@@ -143,7 +167,12 @@ test('the default is shown only when the saved value would differ from it', () =
 test('spellings the host reads as an option show as that option', () => {
   const shown = (key, stored) => values.normalise(settings.get(key), stored);
   for (const [key, stored, option] of [
+    ['playnite_fullscreen_entry_enabled', true, 'true'],
+    ['playnite_fullscreen_entry_enabled', 'false', 'false'],
+    ['playnite_fullscreen_entry_enabled', 'off', 'false'],
     // encoder_policy.rs tristate; the fallback console writes true and false.
+    ['amd_enforce_hrd', true, 'enabled'],
+    ['amd_enforce_hrd', 'false', 'disabled'],
     ['amd_vbaq', true, 'enabled'],
     ['amd_vbaq', 'false', 'disabled'],
     ['amd_vbaq', ' ON ', 'enabled'],
@@ -226,6 +255,9 @@ test('spellings the host reads as an option show as that option', () => {
     assert.equal(shown(key, stored), stored, `${key} = ${stored}`);
   }
   assert.equal(shown('amd_vbaq', ''), '');
+  const hrd = settings.get('amd_enforce_hrd');
+  assert.equal(hrd.default, 'auto');
+  assert.deepEqual(hrd.control.options.map(option => option.value), ['auto', 'enabled', 'disabled']);
 });
 
 test('every alias names one of its setting\'s options', () => {
@@ -546,14 +578,17 @@ test('bitrate and pacing controllers say which one wins', () => {
   }
 });
 
-test('the still-picture resend rate is not named like a floor on game frame rate', () => {
+test('constant frame rate follows the stream and custom rates still apply only to still pictures', () => {
   const setting = settings.get('minimum_fps_target');
-  assert.equal(setting.label, 'Static screen refresh rate');
+  assert.equal(setting.label, 'Constant frame rate');
+  assert.deepEqual(setting.control.presets, [{value: -1, label: 'Constant'}]);
+  assert.equal(numberError(setting, '-1'), '');
+  assert.notEqual(numberError(setting, '-0.5'), '');
   assert.equal(setting.default, '');
   assert.equal(setting.defaultText, 'Automatic');
-  assert.match(setting.description, /picture that has stopped changing/);
+  assert.match(setting.description, /bandwidth and power/);
   assert.match(setting.details, /VRR.*48 fps.*Desktop/);
-  assert.match(setting.details, /running game are not repeated/);
+  assert.match(setting.details, /Custom.*still pictures only/);
 });
 
 test('RTX Video strength maps to Off + 4 discrete levels, preserves raw saved values, and warns on intensity 0', () => {
@@ -1327,7 +1362,7 @@ test('the generated web schema matches the declarative TOML catalog in rust/core
     restartKeys.sort(),
     'restart flags must match settings.toml',
   );
-  assert.equal(parts.length, 290);
+  assert.equal(parts.length, 295);
 });
 
 test('D3D12 for virtual displays has four choices, keeps what was saved and never calls direct conversion a custom value', () => {
@@ -1378,6 +1413,7 @@ test('stream-scoped Steam Big Picture and physical monitor privacy curtain defau
   assert.deepEqual([sbp.category, sbp.group], ['library', 'App behavior']);
 
   const curtain = shipped.get('privacy_curtain_mode');
+  assert.equal(shipped.get("privacy_curtain_required").default, false);
   assert.ok(curtain);
   assert.equal(curtain.default, 'off');
   assert.deepEqual(curtain.control.options.map(option => option.value), ['off', 'blank', 'poster']);
@@ -1459,4 +1495,14 @@ test('Steam Controller stick touch is an overridable percentage', async () => {
   assert.deepEqual([setting.group, setting.default], ['Controllers', 10]);
   assert.deepEqual(setting.control, { kind: 'number', min: 0, max: 30, step: 1, unit: '%' });
   assert.equal(setting.visibleWhen({ controller: false }), false);
+});
+
+test('Windows offers automatic or explicit microphone routing only when forwarding is on', async () => {
+  const mic = settings.get('microphone_device');
+  assert.equal(mic.default, 'auto');
+  assert.deepEqual(mic.control.options.map(option => option.value), ['auto', 'steam', 'rubylight']);
+  assert.ok(mic.visibleWhen({}));
+  assert.equal(mic.visibleWhen({ stream_mic: 'false' }), false);
+  const { linuxSettings } = await server.ssrLoadModule('/src/lib/schema/linux.ts');
+  assert.equal(linuxSettings(parts).some(s => s.key === mic.key), false);
 });

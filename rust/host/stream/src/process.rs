@@ -35,8 +35,12 @@ pub(crate) use focus::{store_client, watches_program};
 pub(crate) use frame_generation::Waits;
 
 pub(crate) use launch::SDL_GAMEPAD_ARG;
+#[cfg(target_os = "linux")]
+pub(crate) use launch::launch_after_prep;
 #[cfg(test)]
 use launch::launch_with_environment;
+#[cfg(windows)]
+pub(crate) use launch::runs_commands;
 pub use launch::{BACKGROUND_ARG, LAUNCH_STOPPED, STEAM_BIG_PICTURE_ARG, launch};
 use launch::{prep_failure, wait_failure};
 
@@ -115,6 +119,12 @@ pub struct RunningApp {
     /// The PC's monitor its owner streams or streamed last, which is the one its guests see. None
     /// on a virtual display, or before a stream showed it.
     pub monitor: Option<crate::display_session::PlayersMonitor>,
+    /// A Linux preparation command brought this connector online. Keep
+    /// selecting it while the game runs, including before the first PLAY.
+    #[cfg(target_os = "linux")]
+    pub(crate) command_monitor: Option<String>,
+    #[cfg(windows)]
+    pub(crate) displaced: Option<(String, butterpollo_win_io::window_placement::Displaced)>,
     pub generation: String,
     pub background: bool,
     undo: Vec<PrepCommand>,
@@ -317,7 +327,7 @@ impl RunningApp {
         let mut owned = if let Some(child) = &self.child {
             #[cfg(target_os = "linux")]
             let ids = child.group().members_in(processes);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let ids = child.process_ids()?;
             job_suspend_roots(&ids, processes, inspect_job_pid)
         } else {
@@ -359,6 +369,11 @@ impl RunningApp {
         self.pair = true;
     }
 
+    #[cfg(all(test, windows))]
+    pub(crate) fn set_game_for_test(&mut self, processes: BTreeMap<u32, u64>) {
+        self.foreign = processes;
+    }
+
     pub(crate) fn has_game_process(&self) -> bool {
         self.steam.is_some()
             || self.playnite.is_some()
@@ -395,7 +410,7 @@ impl RunningApp {
             let mut owned: BTreeMap<u32, u64> = if let Some(child) = &self.child {
                 #[cfg(target_os = "linux")]
                 let ids = child.group().members_in(processes);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 let ids = child.process_ids()?;
                 processes
                     .iter()
@@ -430,6 +445,10 @@ impl RunningApp {
                 .unwrap_or_default(),
             display: None,
             monitor: None,
+            #[cfg(target_os = "linux")]
+            command_monitor: None,
+            #[cfg(windows)]
+            displaced: None,
             generation: uuid::Uuid::new_v4().to_string(),
             background: false,
             undo: vec![],
@@ -548,6 +567,8 @@ impl RunningApp {
             exit_grace,
             None,
             false,
+            #[cfg(target_os = "linux")]
+            || Ok(()),
             #[cfg(windows)]
             "",
         )
@@ -561,6 +582,7 @@ impl RunningApp {
         exit_grace: Duration,
         steam_big_picture_dir: Option<std::path::PathBuf>,
         sdl_gamepad: bool,
+        #[cfg(target_os = "linux")] after_prep: impl FnOnce() -> Result<()>,
         #[cfg(windows)] split_output: &str,
     ) -> Result<Self> {
         #[cfg(not(windows))]
@@ -660,6 +682,22 @@ impl RunningApp {
         }
         if stopped() {
             bail!(LAUNCH_STOPPED);
+        }
+        // The undo stack is complete. If the requested output never appears,
+        // dropping it here restores the desktop before any game is started.
+        #[cfg(target_os = "linux")]
+        {
+            after_prep()?;
+            // The Linux display lease installs the cap. A prep command can
+            // create its monitor, so only now is the game's cap file known.
+            for (name, value) in
+                butterpollo_win_io::limiter::game_environment(running.environment.keys())
+            {
+                running.environment.insert(name.into(), value);
+            }
+            if stopped() {
+                bail!(LAUNCH_STOPPED);
+            }
         }
         // A program the preparation commands left running is never taken for a game another
         // program started.
@@ -835,7 +873,7 @@ impl RunningApp {
             }
         }
         if let Some(action) = imported {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 running.child = butterpollo_win_io::library::launch(
                     &action,
@@ -866,7 +904,7 @@ impl RunningApp {
             if ((cfg!(windows)
                 && target.to_ascii_lowercase().ends_with(".exe")
                 && !target.contains(['%', '!', '^']))
-                || (cfg!(target_os = "linux")
+                || (cfg!(any(target_os = "linux", target_os = "macos"))
                     && !target.contains(['$', '\\', '`', '*', '?', '[', ';', '|', '&', '>', '<'])))
                 && Path::new(target).is_absolute()
                 && butterpollo_win_io::files::local_volume(Path::new(target))
@@ -1018,7 +1056,7 @@ fn job_suspend_roots(
 /// through `cmd /c start` instead of having a leading `(` break scheme parsing.
 pub(crate) fn redirected_command(cmd: &str, output: &str) -> String {
     let inner = butterpollo_win_io::process::shell_command(cmd);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         // POSIX shells still perform substitutions in double quotes.
         let output = output.replace('\'', "'\\''");

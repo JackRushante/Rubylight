@@ -87,13 +87,6 @@ pub struct Nvenc {
     pub split: u32,
     /// Spatial adaptive quantization; enabled in balanced/reference and off in lowest latency.
     pub spatial_aq: bool,
-    /// Ask av1_nvenc for 10-bit output from NV12 input.
-    pub highbitdepth: bool,
-}
-/// Probe before allocating or writing any input planes. Older FFmpeg keeps P010.
-pub fn av1_nvenc_highbitdepth() -> bool {
-    // SAFETY: Reads only FFmpeg's static codec option descriptors.
-    unsafe { ffi::rl_av1_nvenc_highbitdepth() != 0 }
 }
 
 impl Default for Nvenc {
@@ -102,7 +95,6 @@ impl Default for Nvenc {
             multipass: 1,
             split: 0,
             spatial_aq: true,
-            highbitdepth: false,
         }
     }
 }
@@ -184,7 +176,8 @@ pub struct Plane<'a> {
     pub data: &'a mut [u8],
     pub stride: usize,
 }
-/// A picture in GPU memory. The descriptors stay the caller's.
+/// A completed picture in GPU memory. The caller acquires its producer fence
+/// and keeps the descriptors and pixels valid until the encoder is done.
 #[derive(Clone, Debug)]
 pub struct DmaBuf {
     pub planes: Vec<DmaBufPlane>,
@@ -325,20 +318,86 @@ unsafe extern "C" fn emit(context: *mut c_void, piece: *const ffi::Piece) {
     }
 }
 
-/// Stop all further GPU work in this process, including when a codec child
-/// reports a fatal driver error. This state has no reset short of a restart.
-pub fn stop_hardware() {
-    // SAFETY: this only stores to the native process-wide atomic.
-    unsafe { ffi::rl_gpu_stop() }
-}
-pub fn hardware_stopped() -> bool {
-    // SAFETY: this only reads the same atomic.
-    unsafe { ffi::rl_gpu_stopped() != 0 }
+/// A native I/O failure is terminal for this render node until restart.
+/// The index is resolved once, before the worker starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Card(u32);
+
+impl Default for Card {
+    fn default() -> Self {
+        Self::new(None)
+    }
 }
 
-/// Opens what NVENC needs to take GPU buffers from the render node `device`, and keeps it for the
-/// process. The first time takes about 0.3 s, which the first picture would take otherwise.
-pub fn prepare_nvenc(device: Option<&str>) -> Result<(), Error> {
+/// Retains the shared device through rebuilds, even when no encoder is open.
+pub struct VideoSession(Card);
+impl Drop for VideoSession {
+    fn drop(&mut self) {
+        // SAFETY: exactly one matching start per session.
+        unsafe { ffi::rl_gpu_session(self.0.0, 0) }
+    }
+}
+
+impl Card {
+    pub fn set_idle(self, enable: bool) {
+        // SAFETY: this is a token from the native parser.
+        unsafe { ffi::rl_gpu_set_idle(self.0, enable.into()) }
+    }
+    pub fn follow(self, owner: &mut Option<VideoSession>) {
+        if owner.as_ref().is_some_and(|session| session.0 == self) {
+            return;
+        }
+        // SAFETY: the matching end is owned by VideoSession.
+        unsafe { ffi::rl_gpu_session(self.0, 1) }
+        *owner = Some(VideoSession(self));
+    }
+    pub fn new(node: Option<&str>) -> Self {
+        let path = node.and_then(|path| CString::new(path).ok());
+        // SAFETY: the name remains valid while the native parser reads it.
+        Self(unsafe { ffi::rl_gpu_node(path.as_ref().map_or(ptr::null(), |s| s.as_ptr())) })
+    }
+    /// Retire the devices owned by the previous login power cycle.
+    pub fn power_changed(preparing: bool) {
+        // SAFETY: updates only the atomic power state.
+        unsafe { ffi::rl_gpu_sleep(preparing.into()) };
+    }
+    pub fn stale(self) -> bool {
+        // SAFETY: the card token carries its opening generation.
+        unsafe { ffi::rl_gpu_stale(self.0) != 0 }
+    }
+    pub fn stop(self) {
+        // SAFETY: only the native parser or the default slot can construct a card.
+        unsafe { ffi::rl_gpu_fail(self.0) }
+    }
+    pub fn stopped(self) -> bool {
+        // SAFETY: the index is valid for the lifetime of the process.
+        unsafe { ffi::rl_gpu_failed(self.0) != 0 }
+    }
+    pub fn any_stopped() -> bool {
+        // SAFETY: reads only the native summary flag.
+        unsafe { ffi::rl_gpu_any_failed() != 0 }
+    }
+}
+
+/// Whose work the graphics card does first. `RUBYLIGHT_GPU_PRIORITY` overrides it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum GpuPriority {
+    /// PyroWave goes before the game, in a worker of its own.
+    Automatic,
+    Normal,
+    /// The host's own Vulkan work as well, where the driver allows it.
+    High,
+}
+
+/// Counts for every encoder and device opened from here on.
+pub fn set_gpu_priority(priority: GpuPriority) {
+    // SAFETY: stores one number.
+    unsafe { ffi::rl_priority_set(priority as i32) }
+}
+
+/// Prepare conversion before the first picture. Idle devices stay warm for quick reconnects.
+pub fn prepare_vulkan(device: Option<&str>) -> Result<(), Error> {
     let device = device
         .map(CString::new)
         .transpose()
@@ -378,6 +437,15 @@ impl Vaapi {
             identity,
             device: ptr::NonNull::new(device).ok_or_else(|| text(&error))?,
         })
+    }
+    /// A check of the packed surface, before PLAY. Unknown size
+    /// limits leave the result of the startup codec check in force.
+    pub fn packed(&self, av1: bool, ten_bit: bool, size: (u32, u32)) -> bool {
+        let (Ok(w), Ok(h)) = (i32::try_from(size.0), i32::try_from(size.1)) else {
+            return false;
+        };
+        // SAFETY: this display owns the VA device until after the query.
+        unsafe { ffi::rl_vaapi_packed(self.device.as_ptr(), av1.into(), ten_bit.into(), w, h) != 0 }
     }
     pub fn node(&self) -> &str {
         &self.node
@@ -452,7 +520,7 @@ impl Encoder {
             multipass: int(s.nvenc.multipass),
             split: int(s.nvenc.split),
             spatial_aq: s.nvenc.spatial_aq.into(),
-            highbitdepth: s.nvenc.highbitdepth.into(),
+            reserved: 0,
             primaries: s.colour.primaries.into(),
             transfer: s.colour.transfer.into(),
             matrix: s.colour.matrix.into(),
@@ -526,8 +594,28 @@ impl Encoder {
         keyframe: bool,
         emit: &mut (dyn FnMut(Packet<'_>) + Send),
     ) -> Result<bool, Error> {
-        self.run(None, number, keyframe, &mut [], emit)
+        self.run(None, number, keyframe, false, &mut [], emit)
     }
+    /// Encode the previous pixels with fresh timing and keyframe flags.
+    /// None means the codec still owns them or has been reopened.
+    pub fn repeat(
+        &mut self,
+        number: i64,
+        keyframe: bool,
+        emit: &mut (dyn FnMut(Packet<'_>) + Send),
+    ) -> Option<Result<bool, Error>> {
+        if self.restart {
+            return None;
+        }
+        if let Inner::Av(e) = self.inner
+            // SAFETY: this live encoder retains its last converted frame.
+            && unsafe { ffi::rl_av_can_repeat(e.as_ptr()) } == 0
+        {
+            return None;
+        }
+        Some(self.run(None, number, keyframe, true, &mut [], emit))
+    }
+
     /// Whether this exact x264 session accepts macroblock QP offsets.
     pub fn supports_focus(&self) -> bool {
         // SAFETY: this live encoder retains its effective parameters.
@@ -543,7 +631,7 @@ impl Encoder {
         if deltas.is_empty() || !self.supports_focus() {
             return Err(Error("this encoder cannot apply the QP map".into()));
         }
-        self.run(None, number, false, deltas, emit)
+        self.run(None, number, false, false, deltas, emit)
     }
     /// Update the metadata attached to subsequent HDR10 frames.
     pub fn set_hdr(&mut self, metadata: Hdr) {
@@ -565,6 +653,20 @@ impl Encoder {
             return Ok(());
         }
         Err(Error("two-picture encoding requires unopened NVENC".into()))
+    }
+
+    /// Ask about the actual coded dimensions and codec without creating
+    /// an encode context. None means the driver could not answer.
+    pub fn vaapi_supports(&self) -> Option<bool> {
+        let Inner::Av(e) = self.inner else {
+            return None;
+        };
+        // SAFETY: the encoder holds the VA display for this call.
+        match unsafe { ffi::rl_av_supports(e.as_ptr()) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
     }
 
     /// After an error, wait for any queued Vulkan reads before recycling capture buffers.
@@ -609,6 +711,25 @@ impl Encoder {
         Ok(())
     }
 
+    /// Import and convert into a VA surface, without opening a codec. As for
+    /// encode_view, on failure retire outstanding reads before recycling the source.
+    pub fn check_import(&mut self, image: &DmaBuf) -> Result<(), Error> {
+        let Inner::Av(e) = self.inner else {
+            return Err(Error("expected a VA-API device".into()));
+        };
+        let raw = Self::dma(image, &View::default())?;
+        let mut error = [0; ROOM];
+        // SAFETY: the encoder is borrowed exclusively. The caller retains
+        // the DMA-BUF while the device reads it and the error array is live.
+        let result = unsafe { ffi::rl_av_check_import(e.as_ptr(), &raw, error.as_mut_ptr(), ROOM) };
+        self.refused = result == ffi::REFUSED;
+        if result < 0 {
+            Err(text(&error))
+        } else {
+            Ok(())
+        }
+    }
+
     /// Encodes a GPU buffer, scaled and converted on the GPU.
     pub fn encode_dmabuf(
         &mut self,
@@ -631,7 +752,7 @@ impl Encoder {
         emit: &mut (dyn FnMut(Packet<'_>) + Send),
     ) -> Result<bool, Error> {
         let raw = Self::dma(image, view)?;
-        self.run(Some(&raw), number, keyframe, &mut [], emit)
+        self.run(Some(&raw), number, keyframe, false, &mut [], emit)
     }
 
     fn dma(image: &DmaBuf, view: &View<'_>) -> Result<ffi::DmaBuf, Error> {
@@ -726,6 +847,7 @@ impl Encoder {
         image: Option<&ffi::DmaBuf>,
         number: i64,
         keyframe: bool,
+        repeat: bool,
         deltas: &mut [f32],
         output: &mut (dyn FnMut(Packet<'_>) + Send),
     ) -> Result<bool, Error> {
@@ -756,6 +878,7 @@ impl Encoder {
                     image.map_or(ptr::null(), ptr::from_ref),
                     number,
                     keyframe,
+                    i32::from(repeat),
                     emit,
                     context,
                     error.as_mut_ptr(),

@@ -66,6 +66,10 @@ class Plan(unittest.TestCase):
                     planned, unchecked = dev.plan([path], ROOT, platform=platform, local=True)
                     self.assertEqual(unchecked, [])
                     self.assertIn(crate, next(c.items for c in planned if c.name == 'host'))
+            with self.subTest(path=path, platform='darwin'):
+                planned, _ = dev.plan([path], ROOT, platform='darwin', local=True)
+                crates = [item for c in planned if c.name == 'host' for item in c.items]
+                self.assertEqual('rubylight-mac-io' in crates, 'opus' in path)
 
     def test_core_change_checks_its_dependants(self):
         planned, _ = checks('rust/core/config/src/lib.rs')
@@ -136,6 +140,18 @@ class Plan(unittest.TestCase):
         planned, _ = checks('client/protocol/desktop/src/main.rs')
         self.assertEqual(planned['client-protocol'].items, ['nightjar-desktop'])
         self.assertNotIn('host', planned)
+
+    def test_plugin_payload_checks_all_launchers(self):
+        for path in ('client/plugins/showcase/plugin.json', 'client/plugins/showcase/shots/tv-day-home.webp',
+                     'client/app/src/main/res/font/plugin_mono_400.ttf',
+                     'client/app/src/main/assets/PluginFonts-OFL.txt'):
+            with self.subTest(path=path):
+                planned, unchecked = checks(path)
+                self.assertFalse(unchecked)
+                self.assertIn('nightjar-policy', planned['client-protocol'].items)
+                expected = ci.expected('main', [path])
+                for platform in ['android', 'windows', 'windows-arm64', 'macos', 'ios', 'webos']:
+                    self.assertIn(platform, expected)
 
     def test_client_lock_file_checks_the_default_members(self):
         planned, _ = checks('client/protocol/Cargo.lock')
@@ -2153,7 +2169,8 @@ class LinuxTier0(unittest.TestCase):
             planned['host'].items,
             ['butterpollo', 'butterpollo-config', 'butterpollo-input-policy', 'butterpollo-media-policy',
              'butterpollo-session', 'butterpollo-stream', 'butterpollo-web', 'butterpollo-webrtc',
-             'rubylight-linux-display', 'rubylight-linux-graphics', 'rubylight-linux-io', 'rubylight-mcp',
+             'rubylight-linux-display', 'rubylight-linux-graphics', 'rubylight-linux-io',
+             'rubylight-mac-display', 'rubylight-mac-graphics', 'rubylight-mac-io', 'rubylight-mcp',
              'rubylight-transport'],
         )
         self.assertEqual(planned['host'].skip, '')
@@ -2172,7 +2189,8 @@ class LinuxTier0(unittest.TestCase):
             planned['host'].check_only,
             ['butterpollo', 'butterpollo-input-policy', 'butterpollo-media-policy', 'butterpollo-session',
              'butterpollo-stream', 'butterpollo-web', 'butterpollo-webrtc',
-             'rubylight-linux-display', 'rubylight-linux-graphics', 'rubylight-linux-io', 'rubylight-mcp',
+             'rubylight-linux-display', 'rubylight-linux-graphics', 'rubylight-linux-io',
+             'rubylight-mac-display', 'rubylight-mac-graphics', 'rubylight-mac-io', 'rubylight-mcp',
              'rubylight-transport'],
         )
         self.assertTrue(planned['host-windows'].skip.startswith('windows-only:'))

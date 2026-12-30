@@ -136,8 +136,10 @@ pub(super) fn handle(h: &Shared, method: &str, path: &str, data: &Value) -> anyh
                     )),
                 }
             }
-            if let Err(error) =
-                butterpollo_win_graphics::vulkan::reconcile(next.boolean("vulkan_hdr_layer", true))
+            if !cfg!(target_os = "macos")
+                && let Err(error) = butterpollo_win_graphics::vulkan::reconcile(
+                    next.boolean("vulkan_hdr_layer", true),
+                )
             {
                 warnings.push(error.to_string());
             }
@@ -391,6 +393,35 @@ enum CachedMetadata {
     FullResponse(Value),
 }
 
+/// A virtual display can mirror its rendering GPU under a separate device ID (#383).
+/// Only collapse copies in the picker. Capture still needs the original IDs and LUIDs.
+#[cfg(any(windows, test))]
+fn listed_cards(
+    mut cards: Vec<butterpollo_win_graphics::capture::Gpu>,
+) -> Vec<butterpollo_win_graphics::capture::Gpu> {
+    let bus = |id: &str, kind: &str| {
+        id.split_once('\\')
+            .is_some_and(|(b, _)| b.eq_ignore_ascii_case(kind))
+    };
+    let pci: Vec<_> = cards
+        .iter()
+        .filter(|card| card.pnp_id.as_deref().is_some_and(|id| bus(id, "PCI")))
+        .map(|card| (card.vendor, card.device, card.name.clone()))
+        .collect();
+    cards.retain(|card| {
+        !card
+            .pnp_id
+            .as_deref()
+            .is_some_and(|id| bus(id, "ROOT") || bus(id, "SWD"))
+            || !pci.iter().any(|(vendor, device, name)| {
+                *vendor == card.vendor
+                    && *device == card.device
+                    && name.eq_ignore_ascii_case(&card.name)
+            })
+    });
+    cards
+}
+
 /// Expensive hardware/OS inventory cached in `Host::metadata` (30 s TTL while idle, reused
 /// without re-enumeration while a stream is active). Cheap in-memory fields are assembled fresh
 /// on every `GET /api/metadata` call.
@@ -422,7 +453,17 @@ fn hardware_inventory(
     // Whoever looks at Home learns of a driver another program removed meanwhile.
     butterpollo_stream::gamepad_driver::look(shared);
     let gpus = gpu_inventory();
+    #[cfg(any(windows, test))]
+    let gpus = gpus.map(listed_cards);
     let displays = display_inventory();
+    // Only the settings picker offers connected but inactive Linux outputs.
+    // Keep them out of capture and the list for live monitor switching.
+    #[cfg(target_os = "linux")]
+    let inactive = butterpollo_win_display::display::Topology::query_all()
+        .map(|all| json!(all.inactive_connectors()))
+        .unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    let inactive = Value::Null;
     let config = shared.config.read().unwrap().clone();
     // What Automatic does here with `virtual_display_d3d12`, which only this PC can say.
     #[cfg(windows)]
@@ -440,6 +481,7 @@ fn hardware_inventory(
         "gpus": gpus.as_ref().ok(),
         "gpu_error": gpus.as_ref().err().map(|e| e.to_string()),
         "displays": displays.as_ref().ok(),
+        "inactive_connectors": inactive,
         "display_error": displays.as_ref().err().map(|e| e.to_string()),
         "audio_sinks": audio.as_ref().ok(),
         "audio_error": audio.as_ref().err().map(|e| e.to_string()),
@@ -511,7 +553,27 @@ fn metadata(
     let enhancements = butterpollo_stream::nvidia_enhance::status(shared);
     butterpollo_stream::host_warnings::automatic_gpu(&shared.warnings, &config);
     let virtual_display_os = butterpollo_win_display::display::virtual_display_os();
-    Ok(json!({
+    let capture_status = json!({
+        "configured_backend": config.get("capture", "auto"),
+        "virtual_display_configured": config.virtual_display_mode(virtual_display_os) != "disabled",
+        "displays": inventory["displays"],
+        "inactive_connectors": inventory["inactive_connectors"],
+        "error": inventory["display_error"],
+        "game_mode": game_mode,
+    });
+    #[cfg(target_os = "macos")]
+    let capture_status = {
+        let mut status = capture_status;
+        status["permission"] = json!(butterpollo_win_io::permission::missing());
+        status
+    };
+    // A Mac can capture HDR on a physical screen from macOS 15, but it
+    // also needs an encoder that actually produced a Main10 picture.
+    #[cfg(target_os = "macos")]
+    let hdr = codecs & 0x200 != 0 && butterpollo_win_graphics::capture::hdr_capture_available();
+    #[cfg(not(target_os = "macos"))]
+    let hdr = true;
+    let metadata = json!({
         "status": true,
         "platform": std::env::consts::OS,
         "version": env!("CARGO_PKG_VERSION"),
@@ -539,13 +601,7 @@ fn metadata(
             "pyrowave": codecs & 0x800000 != 0,
             "yuv444": butterpollo_media_policy::codec_support::native_444_labels(codecs),
         },
-        "capture_status": {
-            "configured_backend": config.get("capture", "auto"),
-            "virtual_display_configured": config.virtual_display_mode(virtual_display_os) != "disabled",
-            "displays": inventory["displays"],
-            "error": inventory["display_error"],
-            "game_mode": game_mode,
-        },
+        "capture_status": capture_status,
         "virtual_display": virtual_display,
         "gpus": inventory["gpus"],
         "gpu_error": inventory["gpu_error"],
@@ -554,7 +610,7 @@ fn metadata(
         "audio_enabled": config.boolean("stream_audio", true),
         "features": {
             "rust_host": true,
-            "hdr": true,
+            "hdr": hdr,
             "pyrowave": codecs & 0x800000 != 0,
             "virtual_display": capable,
             "virtual_display_os": virtual_display_os,
@@ -564,7 +620,16 @@ fn metadata(
         "nvidia_enhancements": enhancements,
         "credentials_exists": shared.credentials.read().unwrap().is_some(),
         "webrtc": webrtc_status,
-    }))
+    });
+    #[cfg(target_os = "macos")]
+    let metadata = {
+        use butterpollo_win_io::permission;
+        let mut metadata = metadata;
+        metadata["capture_status"]["input_denied"] =
+            json!(permission::needs_input(&config) && !permission::post_events());
+        metadata
+    };
+    Ok(metadata)
 }
 
 #[cfg(test)]

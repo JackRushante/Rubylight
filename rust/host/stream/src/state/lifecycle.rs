@@ -33,6 +33,12 @@ struct LegacyCleanupRetryGuard {
     recheck_on_drop: bool,
 }
 
+/// A Mac's programs stay on the output they had, which the stream only mutes. Unmuting it costs a
+/// paused game nothing, and somebody at the Mac hears it again.
+fn holds_sink_while_paused(config: &butterpollo_config::config::Config) -> bool {
+    config.boolean("hold_sink_while_paused", !cfg!(target_os = "macos"))
+}
+
 impl Drop for LegacyCleanupRetryGuard {
     fn drop(&mut self) {
         let Some(host) = self.host.upgrade() else {
@@ -277,12 +283,17 @@ impl Host {
             return true;
         }
         self.end_app(app, why);
+        let failed = why == AppStop::LaunchFailed;
+        let keeps_sound = crate::quick_suspend::switch::keeps_sound(self, failed);
         drop_displays_then_audio(
             || std::mem::take(&mut *self.app_display.lock().unwrap()),
-            || self.app_audio.lock().unwrap().take(),
+            || {
+                let mut route = self.app_audio.lock().unwrap();
+                if keeps_sound { None } else { route.take() }
+            },
         );
         drop(teardown);
-        crate::quick_suspend::switch::restore(self, why == AppStop::LaunchFailed);
+        crate::quick_suspend::switch::restore(self, failed);
         self.device_guests.wake_sweeper();
         true
     }
@@ -335,6 +346,14 @@ impl Host {
         );
         drop(displays);
         crate::remote_display::disconnect(self, None);
+        // macOS removes a virtual display some time after its last user let go, and one the host
+        // leaves behind stays until the next wake.
+        #[cfg(target_os = "macos")]
+        if !butterpollo_win_display::display::shutdown_virtual_displays() {
+            tracing::warn!(
+                "a virtual display was not removed in time; macOS removes it when the screen next turns on"
+            );
+        }
     }
 
     /// Stops `app`, taken out of `current_app`: logs why, waits for it to
@@ -402,7 +421,7 @@ impl Host {
         let (hold, revert_delay) = {
             let config = self.config.read().unwrap();
             (
-                config.boolean("hold_sink_while_paused", true),
+                holds_sink_while_paused(&config),
                 config.dd_config_revert_delay(),
             )
         };
@@ -489,7 +508,7 @@ impl Host {
     ) {
         let delay = {
             let config = self.config.read().unwrap();
-            if !config.boolean("hold_sink_while_paused", true) {
+            if !holds_sink_while_paused(&config) {
                 return;
             }
             config.dd_config_revert_delay()
@@ -877,7 +896,7 @@ impl Host {
             started_config: config.clone(),
             config: RwLock::new(config),
             config_snapshot: Mutex::new(None),
-            config_version: std::sync::atomic::AtomicU64::new(0),
+            config_version: Default::default(),
             config_save: Mutex::new(()),
             port_override: port,
             identity,
@@ -924,12 +943,16 @@ impl Host {
             packed_publish: Mutex::new(()),
             packed_probe_pending: std::sync::atomic::AtomicU8::new(0),
             packed_session_waits: std::sync::atomic::AtomicU8::new(0),
+            packed_failures: Default::default(),
+            packed_requested: Default::default(),
             packed_codec_missing: std::sync::atomic::AtomicU8::new(0),
             pyrowave_gate: codec_probe::new_pyrowave_gate(),
             pyrowave_retrying: Default::default(),
             pyrowave_crashes: Default::default(),
             packed_reprobing: std::sync::atomic::AtomicBool::new(false),
             optional_probe: Mutex::new(()),
+            #[cfg(windows)]
+            display_codecs: Default::default(),
             focus_support: Mutex::new(std::array::from_fn(|_| {
                 butterpollo_media_policy::encoder_focus::Support::NotProbed
             })),
@@ -944,6 +967,7 @@ impl Host {
             launch_cancel: Mutex::new(None),
             power: Default::default(),
             bandwidth_probes: Default::default(),
+            auto_rate: Default::default(),
             pyrowave_probes: Mutex::new(butterpollo_media_policy::bandwidth_probe::Limiter::new(
                 butterpollo_media_policy::bandwidth_probe::PYROWAVE,
             )),

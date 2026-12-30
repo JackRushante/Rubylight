@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { macHost, MAC_UNAVAILABLE } from '../../lib/platform';
   import { PERMISSION_GROUPS, type Draft } from './device';
 
   let {
@@ -61,10 +62,14 @@
           <input type="checkbox" bind:checked={draft.allow_restart_shutdown} />
           Restart and shut down PC: from this device while nothing is running
         </label>
+        {#if macHost}
+          <p class="note">{MAC_UNAVAILABLE.usb}</p>
+        {:else}
         <label class="check">
           <input type="checkbox" bind:checked={draft.allow_usb} />
           USB devices: attach USB devices plugged into this device to this PC during a stream, while USB forwarding is on in Settings
         </label>
+        {/if}
       {/if}
     </fieldset>
   {/each}

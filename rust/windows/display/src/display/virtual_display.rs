@@ -14,8 +14,8 @@ use butterpollo_media_policy::virtual_output::{DisplayProvider, Mode};
 use driver::problem_text_for;
 pub use driver::{
     RenderAdapter, RenderResolver, VirtualOptions, configured_render_adapter_with,
-    ensure_virtual_display_available, virtual_display_available, virtual_display_installed,
-    virtual_display_os, virtual_display_status, windows_build,
+    ensure_virtual_display_available, installation_check, virtual_display_available,
+    virtual_display_installed, virtual_display_os, virtual_display_status, windows_build,
 };
 use driver::{apply_render_adapter, reresolve_render_adapter};
 pub use lease::joinable_mode;
@@ -40,6 +40,8 @@ mod driver;
 mod lease;
 mod own_desktop;
 mod presence;
+mod renewal;
+pub use renewal::Renewal;
 mod resize;
 mod swap_chain;
 
@@ -50,7 +52,8 @@ const DEPARTURE_WAIT: Duration = Duration::from_secs(3);
 /// How long Windows has to list a mode the driver was asked to offer on a live display.
 const MODE_LIST_WAIT: Duration = Duration::from_secs(2);
 pub struct VirtualDisplay {
-    driver: Control,
+    driver: std::sync::Arc<Control>,
+    renewals: renewal::Slot,
     pub name: String,
     id: u64,
     registration: u64,
@@ -119,7 +122,7 @@ impl VirtualDisplay {
             options.mode_list_mhz,
         )
         .min(1_000_000);
-        let driver = Control::open_recovering()?;
+        let driver = super::driver_probe::open_for_create()?;
         // Before the display joins the desktop and Windows rescales the others.
         let mut dpi_baseline = crate::display_recovery::DpiBaseline::acquire();
         let id = butterpollo_media_policy::display_policy::virtual_display_id(stable_id);
@@ -158,7 +161,8 @@ impl VirtualDisplay {
         Topology::layout_written();
         dpi_baseline.added();
         let mut display = Self {
-            driver,
+            driver: std::sync::Arc::new(driver),
+            renewals: Default::default(),
             name: String::new(),
             id,
             registration: 0,
@@ -587,25 +591,28 @@ impl VirtualDisplay {
     }
     fn renew(&mut self) -> Result<()> {
         self.last_renew = Instant::now();
-        self.driver.renew(self.id)
-    }
-    /// Renew a warm virtual display lease whose active Windows state was already
-    /// verified, advancing `last_feed` so the heartbeat does not re-probe right away.
-    pub(super) fn renew_warm(&mut self) -> Result<()> {
-        self.renew()?;
-        self.last_feed = Instant::now();
+        let renew = self.renew_control();
+        anyhow::ensure!(renew()??, "virtual display lease expired");
         Ok(())
+    }
+    pub(super) fn renewal_due(&self, active: bool) -> bool {
+        let last = if active {
+            self.last_feed
+        } else {
+            self.last_renew
+        };
+        last.elapsed() >= Duration::from_secs(1)
     }
     /// Keep a paused game's driver lease alive without changing the desktop.
     pub(super) fn keep_alive(&mut self) -> Result<()> {
-        if self.last_renew.elapsed() >= Duration::from_secs(1) {
-            self.maintain(false)?;
+        if self.renewal_due(false) {
+            self.maintain(false, None)?;
         }
         Ok(())
     }
     pub fn feed(&mut self) -> Result<()> {
-        if self.last_feed.elapsed() >= Duration::from_secs(1) {
-            self.recover_now()?;
+        if self.renewal_due(true) {
+            self.maintain(true, None)?;
         }
         Ok(())
     }
@@ -629,12 +636,8 @@ impl VirtualDisplay {
     pub fn drain_log(&self) {
         self.driver.drain_log();
     }
-    /// Resume must activate a paused display before looking up its GDI name,
-    /// even if its last renewal or active heartbeat was less than a second ago.
-    pub(super) fn recover_now(&mut self) -> Result<()> {
-        self.maintain(true)
-    }
-    fn maintain(&mut self, recover: bool) -> Result<()> {
+    pub(super) fn maintain(&mut self, recover: bool, checked: Option<Renewal>) -> Result<()> {
+        let checked = checked.map(|check| self.accept(check)).transpose()?;
         let capture = || crate::display_arrangement::virtual_arrival(None);
         let fallback = if recover {
             self.last_feed = Instant::now();
@@ -642,14 +645,13 @@ impl VirtualDisplay {
         } else {
             None
         };
-        let renewed = lease_exists(self.renew());
-        if renewed.is_err() {
-            // Reopen a stale transport for the next heartbeat, without
-            // mistaking its error for permission to create another monitor.
-            if let Ok(driver) = Control::open_recovering() {
-                self.driver = driver;
-            }
-        }
+        let renewed = if let (Some(exists), None) = (checked, &fallback) {
+            Ok(exists)
+        } else {
+            // A D3D12 fallback removed the monitor after the preflight.
+            let check = self.check_lease(recover)()?;
+            self.accept(check)
+        };
         // SAFETY: Topology::shows supplies a live source- or target-name structure with a matching header type and size.
         let device_info = |header: &mut DISPLAYCONFIG_DEVICE_INFO_HEADER| unsafe {
             DisplayConfigGetDeviceInfo(header)
@@ -714,7 +716,6 @@ impl VirtualDisplay {
         }
         // Only a confirmed missing lease permits creation. Retain the
         // stream's descriptor and identity, never a recalled desktop mode.
-        self.driver = Control::open_recovering()?;
         // A restarted driver has forgotten the render adapter, and the GPU
         // may be back under another LUID.
         self.refresh_render_adapter();
@@ -764,7 +765,7 @@ impl VirtualDisplay {
         let previous_owned = rubylight_vdd::registered(self.registration);
         let previous_switched_on = self.switched_on;
         if let Err(error) = self.resolve(&response) {
-            DisplayProvider::remove(&self.driver, self.id);
+            DisplayProvider::remove(&*self.driver, self.id);
             self.offered = previous_offered;
             self.startup_protection = previous_protection;
             self.driver_route = previous_route;
@@ -798,9 +799,10 @@ impl VirtualDisplay {
 }
 impl Drop for VirtualDisplay {
     fn drop(&mut self) {
+        self.renewals = Default::default();
         Topology::with_removal(
             || crate::display_arrangement::virtual_arrival(None),
-            || DisplayProvider::remove(&self.driver, self.id),
+            || DisplayProvider::remove(&*self.driver, self.id),
         );
         rubylight_vdd::unregister_registration(self.registration);
         swap_chain::removed(self.registration);

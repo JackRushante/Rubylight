@@ -300,10 +300,13 @@ GRADLE_WIDE = ('client/build.gradle', 'client/settings.gradle', 'client/gradle.p
                'client/app/build.gradle', 'client/app/proguard-rules.pro', 'client/app/src/main/res/',
                'client/app/src/main/AndroidManifest.xml')
 # Client workspace files outside its members that change every member's build.
-CLIENT_WIDE = ('client/protocol/Cargo.toml', 'client/protocol/Cargo.lock', 'client/protocol/vendor/')
+CLIENT_WIDE = (
+    'client/protocol/Cargo.toml', 'client/protocol/Cargo.lock', 'client/protocol/vendor/',
+    'client/plugins/', 'client/app/src/main/res/font/', 'client/app/src/main/assets/PluginFonts-OFL.txt',
+)
 # The website, the documents it shows with their pictures, and the console's colours and font, which it shares.
 # Together with every *.md they are the paths of its workflow.
-WEBSITE_INPUTS = ('www/', 'docs/', 'client/docs/', 'client/site/assets/', 'client/app/src/main/res/values/',
+WEBSITE_INPUTS = ('www/', 'docs/', 'client/docs/', 'client/plugins/', 'client/site/assets/', 'client/app/src/main/res/values/',
                   'client/app/src/main/res/values-de/', 'client/app/src/main/res/drawable/',
                   'client/protocol/policy/src/control_center.rs',
                   'rust/web/src/styles/tokens.css', 'rust/web/src/assets/fonts/', '.github/workflows/www.yml')
@@ -513,7 +516,7 @@ def plan(paths, root=ROOT, fast=False, local=False, platform=None):
                    and not p.startswith(('client/app/', 'docs/', 'tools/', 'rust/web/', 'rust/release/', 'www/'))]
     host = workspace(root, '.')[0] if cargo_paths else {}
     client, client_default = {}, set()
-    if any(p.startswith(CLIENT_WORKSPACE + '/') for p in cargo_paths):
+    if any(p.startswith(CLIENT_WORKSPACE + '/') or under(p, CLIENT_WIDE) for p in paths if not p.endswith('.md')):
         client, client_default = workspace(root, CLIENT_WORKSPACE)
     host_paths = set(host).union(*(deps for _, deps in host.values()))
     interop = root / 'tests/interop'
@@ -548,9 +551,11 @@ def plan(paths, root=ROOT, fast=False, local=False, platform=None):
             hit = True
             if d.startswith('rust/core') or d.startswith('rust/host') or d == 'rust/transport':
                 interop_hit = True
-        # Both I/O crates compile these modules via #[path].
+        # The I/O crates compile these modules via #[path].
         if under(path, ('rust/core/src/opus.rs', 'rust/core/src/opus/', 'rust/core/src/tray/')):
             host_dirs.update({'rust/linux/io', 'rust/windows/io'} & host.keys())
+        if under(path, ('rust/core/src/opus.rs', 'rust/core/src/opus/')) and 'rust/mac/io' in host:
+            host_dirs.add('rust/mac/io')
         if path == 'rust/linux/limiter/src/file.rs' and 'rust/linux/io' in host:
             host_dirs.add('rust/linux/io')
         if path in SETUP_PATH_INPUTS and 'rust/setup' in host:

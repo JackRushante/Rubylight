@@ -1,6 +1,10 @@
 <script lang="ts">
   import { reveal } from '../../lib/design/reveal';
+  import { windowsHost } from '../../lib/platform';
+  import MicrophoneCheck from './MicrophoneCheck.svelte';
+  import CopyButton from '../CopyButton.svelte';
   import InfoTip from '../InfoTip.svelte';
+  import Badge from '../Badge.svelte';
   import DisplayLayoutPreview from './DisplayLayoutPreview.svelte';
   import SettingControl from './SettingControl.svelte';
   import type { ConfigValue } from '../../lib/api';
@@ -156,13 +160,20 @@
         </span>
         {#if place && place !== setting.label}<span class="tag">{place}</span>{/if}
         {#if unavailable}<span class="tag" data-unavailable>{unavailable}</span>{/if}
-        {#if setting.restart}<span class="tag">Applies after a restart</span>{/if}
+        {#if setting.restart}<Badge tone="warn">Applies after a restart</Badge>{/if}
         {#if compact && canReset && !marked}
           <button type="button" class="reset" title="Reset to {fallback.text}"
             aria-label="Reset to default for {setting.label}" onclick={onreset} use:returnFocus={toControl}>Reset</button>
         {/if}
       </div>
       {#if description}<p class="description" id="{uid}-description">{description}</p>{/if}
+      {#if setting.paste && !unavailable && String(value) !== 'off'}
+        <div class="paste">
+          <p class="description">{setting.paste.text}</p>
+          <span class="paste-line"><code>{setting.paste.value}</code><CopyButton value={setting.paste.value} label="Copy the command" what="the command" /></span>
+        </div>
+      {/if}
+      {#if windowsHost && setting.key === 'stream_mic'}<MicrophoneCheck />{/if}
       {#if also}<p class="also">Also: {also}</p>{/if}
       {#if setting.restart && (marked || resetting)}
         <p class="restart" data-restart>Save it, then restart Rubylight: until then the old value stays in use.</p>
@@ -365,6 +376,19 @@
     line-height: 1.45;
     max-width: 68ch;
     text-wrap: pretty;
+  }
+  .paste {
+    margin-top: var(--space-1-5);
+  }
+  .paste-line {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .paste-line code {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--text-sm);
   }
   .restart {
     color: var(--ink);

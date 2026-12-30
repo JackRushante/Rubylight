@@ -104,26 +104,26 @@ impl Prepared {
     }
 
     /// Follows a stream that turned to `to` mid-stream when the device's
-    /// display follows it.
-    pub(super) fn follow_shape(&mut self, to: (u32, u32)) -> Result<()> {
+    /// display follows it. The size it shows now, if it turned.
+    pub(super) fn follow_shape(&mut self, to: (u32, u32)) -> Result<Option<(u32, u32)>> {
         let Some(follow) = self.follow else {
-            return Ok(());
+            return Ok(None);
         };
         let output = self.output.clone();
         let Some(display) = self.display.as_mut() else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(size) = follow_turn(display, follow, to, || {
             display::stream_display_rotation(&output)
         })?
         else {
-            return Ok(());
+            return Ok(None);
         };
         tracing::info!(output = %self.output, width = size.0, height = size.1, "the stream's display turned with the stream");
         self.recovery_dimensions = size;
         self.mode_report.adopt(size);
         self.mode_report.publish(applied_mode(&self.output));
-        Ok(())
+        Ok(Some(size))
     }
 
     /// Whether the heartbeat worker has a virtual display, retained display, layout watch, or
@@ -581,6 +581,8 @@ impl Drop for Prepared {
     fn drop(&mut self) {
         self.machine.mark_restored();
         butterpollo_win_io::input::on_input_desktop(|| {
+            #[cfg(windows)]
+            let _ = super::game_windows::remember(self);
             self._profile.take();
             let remains = (self.display.take(), self._activation.take());
             match self._arrangement.take() {

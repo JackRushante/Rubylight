@@ -124,7 +124,9 @@ impl Drop for DdiGuard<'_> {
     }
 }
 
-const DDI_DRAIN_BUDGET: Duration = Duration::from_secs(2);
+// Allow the five-second swap worker join to complete. Never depart a
+// monitor while a callback still owns its borrowed framework handles.
+const DDI_DRAIN_BUDGET: Duration = Duration::from_secs(6);
 const RING_CLEAR_WAIT_BUDGET: Duration = Duration::from_secs(2);
 
 fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
@@ -257,9 +259,22 @@ impl Monitor {
         Ok(displaced)
     }
 
-    #[must_use]
-    pub fn take_swap(&self) -> Option<SwapChainProcessor> {
-        take(&self.swap)
+    /// The slot is empty while a callback joins the previous worker.
+    /// Keep monitor departure behind that join even when the registry
+    /// already lost this monitor (the owner closed its last handle).
+    pub fn take_swap(&self) -> Option<(Option<SwapChainProcessor>, DdiGuard<'_>)> {
+        let guard = self.ddi()?;
+        Some((take(&self.swap), guard))
+    }
+
+    /// Keep the guard through the join.
+    pub fn stop_swap(&self) -> bool {
+        let Some((worker, _guard)) = self.take_swap() else {
+            return false;
+        };
+        let had = worker.is_some();
+        drop(worker);
+        had
     }
 
     pub fn has_swap_chain(&self) -> bool {
@@ -607,7 +622,9 @@ impl Monitor {
                     self.ddi_inflight.load(Ordering::SeqCst),
                     DDI_DRAIN_BUDGET.as_millis()
                 );
-                break;
+                // The INF disables process sharing. A hung DDI leaves no
+                // safe way to release this monitor in the current process.
+                std::process::abort();
             }
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -973,7 +990,7 @@ pub fn suspend_capture() {
         // Never invoke `IddCxMonitorSetupHardwareCursor` during `EvtDeviceD0Exit`; only stop
         // the worker and drop host handles, matching `take_swap`/`take_ring`.
         monitor.clear_hardware_cursor_local(0, false);
-        drop(monitor.take_swap());
+        monitor.stop_swap();
         drop(monitor.take_ring());
     }
 }

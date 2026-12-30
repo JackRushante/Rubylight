@@ -22,7 +22,8 @@ like: it is short.
 | SteamOS 3.8 or newer | The same file, [in your home folder](#steamos) |
 
 You need a 64-bit Intel or AMD processor and a desktop with PipeWire, which these distributions
-have. On Bazzite, Silverblue and other image-based systems the installation takes a restart.
+have. On Bazzite, Silverblue and other image-based systems, restart the PC after installation.
+If Steam starts in Game Mode, switch to Desktop Mode and open **Rubylight** there once.
 
 To install by hand, download the package from the release page and run one of these:
 
@@ -89,8 +90,12 @@ can't connect.
 
 Choose **Rubylight** in the applications menu or run `rubylight-start`. It
 starts the user service and opens the configured console, normally
-<https://localhost:47990>. Set a password and pair the client. The first launch
-also makes Rubylight start with your desktop. To stop that, run
+<https://localhost:47990>. Create your account on the PC. With both devices on the
+same network, choose **Devices → Pair a device**. Scan the code in Nightjar, or select
+the PC in Moonlight and enter its four-digit PIN in the console. Open **Desktop** on
+the client and accept any screen-sharing prompt on the PC.
+
+The first launch also makes Rubylight start with your desktop. To stop that, run
 `systemctl --user disable rubylight.service`; it stays off until you run the same with `enable`.
 
 For standalone compositors, see [session startup](linux.md#first-start).
@@ -101,8 +106,35 @@ The host runs as the signed-in user. Settings and pairings live under
 
 The package loads `uinput` and `uhid`, at boot too. Its udev rules
 grant device access to the active local seat. If input is unavailable after
-installation, reboot and check `/dev/uinput` and `/dev/uhid`. Inspect startup errors with
-`journalctl --user -u rubylight.service -b`.
+installation, check `loginctl session-status` from the local desktop. With an active seat
+and the system package installed, reload just these devices without signing out:
+
+```sh
+sudo modprobe -a uinput uhid && sudo udevadm control --reload && sudo udevadm trigger --settle --action=add --name-match=uinput --name-match=uhid
+```
+
+### If the first connection fails
+
+- **No console** — run `journalctl --user -u rubylight.service -b -n 30`. If another host
+  already uses the console port, `ss -ltnp 'sport = :47990'` identifies it. Stop that
+  host before running `rubylight-start`. If the user service manager is unavailable,
+  run `rubylight` in a terminal in your desktop session to see startup errors.
+- **The device cannot find the PC** — try its local address and check the console’s
+  firewall warning. On a trusted network with the default ports, the streaming ports
+  are TCP 47984, 47989 and 48010 and UDP 47998–48000. The admin console can stay local.
+  For ufw use `sudo ufw allow 47984,47989,48010/tcp && sudo ufw allow 47998:48000/udp`.
+  Check `sudo ufw status` first. Rubylight skips warnings for rules it cannot read
+  or that apply only to certain networks.
+  For firewalld, match the zone in the console to the interface on your home network
+  with `firewall-cmd --get-active-zones`. Leave unrelated networks closed.
+- **No screen** — accept the local screen-sharing question if one appears. On a standalone
+  compositor [import the session variables](linux.md#first-start). Without a monitor,
+  use a private Gamescope game or a supported [virtual display](linux-vdisplay.md).
+- **No hardware encoder** — check the driver packages above. On Fedora with RPM Fusion
+  enabled, `sudo dnf swap mesa-va-drivers mesa-va-drivers-freeworld` switches AMD video
+  support. On Tumbleweed check that Mesa’s VA-API package has codec support. To try the
+  connection without hardware encoding, select **Software** in **Settings → Picture**
+  and start with H.264. The host never silently switches to the CPU.
 
 ## Private games before sign-in
 
@@ -110,7 +142,9 @@ With systemd 249 or newer, first sign in normally, set a console password, pair 
 device and try a [private Gamescope game](linux.md#gamescope). For the same Linux user,
 enable the optional target and let systemd start that user's services at boot. This affects
 all enabled user services and keeps them available after logout. Your home, graphics render
-node and PipeWire must already be accessible without unlocking a desktop.
+node and PipeWire must already be accessible without unlocking a desktop. Check
+`ls -l /dev/dri/renderD*` and `id -nG` for that user. If the device requires the
+`render` group, ask the PC administrator for access before enabling this target.
 
 ```sh
 systemctl --user enable rubylight-boot.target
@@ -156,7 +190,8 @@ only for Rubylight and no other service needs it, also run `loginctl disable-lin
 - For private game sessions install Gamescope, libei and Xwayland where
   available (`gamescope`, `libei` and `xorg-xwayland` on Arch).
   Enable Gamescope for the game in the console. Close any already-running
-  desktop copy of its launcher first.
+  desktop copy of its launcher first. With the Rubylight Gamescope package installed too,
+  **Settings → Games → App behavior → Gamescope to use** chooses between the two.
 - The Vulkan limiter loads only for opted-in games. Set
   `DISABLE_RUBYLIGHT_LIMITER=1` for a game with its own limiter.
 - [Virtual displays via DKMS](linux-vdisplay-install.md) are optional and

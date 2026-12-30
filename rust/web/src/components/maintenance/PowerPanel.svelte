@@ -1,6 +1,6 @@
 <script lang="ts">
   import FailureText from '../FailureText.svelte';
-  import { linuxHost } from '../../lib/platform';
+  import { windowsHost, macHost } from '../../lib/platform';
   import { onDestroy, onMount, type Snippet } from 'svelte';
   import Button from '../Button.svelte';
   import Icon, { type IconName } from '../Icon.svelte';
@@ -8,6 +8,7 @@
   import LoadState from '../LoadState.svelte';
   import StatusPill from '../StatusPill.svelte';
   import Toggle from '../Toggle.svelte';
+  import Autostart from "./Autostart.svelte";
   import { hostText } from '../../lib/i18n';
   import { api, ApiError, type PowerStatus } from '../../lib/api';
   import { failed, notify } from '../../lib/feedback.svelte';
@@ -38,7 +39,7 @@
   const idle = $derived(power ? idleSleep(power) : null);
   const notes = $derived(power ? systemNotes(power) : []);
   const changes = $derived(power?.fix.changes ?? []);
-  const offered = $derived(!linuxHost && power?.fix.fast_startup_off_offered === true);
+  const offered = $derived(windowsHost && power?.fix.fast_startup_off_offered === true);
   const pending = $derived(power?.fix.running === true || awaiting !== null);
   const last = $derived(power?.fix.last ?? null);
 
@@ -99,6 +100,20 @@
     }
     await load(refresh);
   }
+  const macActions = [
+    { action: 'lock', label: 'Lock screen' },
+    { action: 'sleep', label: 'Sleep' },
+    { action: 'restart', label: 'Restart' },
+    { action: 'shutdown', label: 'Shut down' },
+  ] as const;
+  const magic = $derived(power?.wake.targets[0]?.checks.find((check) => check.id === 'magic_packet')?.state);
+  async function requestPower(item: typeof macActions[number]) {
+    if (applying || !window.confirm(item.label + '?')) return;
+    applying = true;
+    try { await api.power.mac(item.action); }
+    catch (error) { failed(item.label, error); }
+    finally { applying = false; }
+  }
   onMount(() => {
     const visibility = () => {
       clearTimeout(timer);
@@ -111,10 +126,32 @@
   });
 </script>
 
+{#if macHost}
+  <Panel {title} {id} level={3}>
+    <div class="stack">
+      <div class="row">
+        {#each macActions as item (item.action)}
+          <Button disabled={applying || (item.action === 'sleep' && power?.wake.system.sleep !== 's3')} onclick={() => requestPower(item)}>{item.label}</Button>
+        {/each}
+      </div>
+      {#if loadError}<LoadState error={loadError} what="the wake status" onretry={() => load(true)} />{/if}
+      {#if power}
+        <dl class="facts">
+          <dt>Wake on magic packet</dt><dd>{magic === 'ok' ? 'Enabled' : magic === 'error' ? 'Disabled' : 'Unknown'}</dd>
+          {#each power.wake.targets as target (target.mac)}
+            <dt>{adapterKind(target)}</dt><dd>{target.mac}</dd>
+          {/each}
+        </dl>
+        <div class="row"><Button icon="refresh" busy={checking} onclick={check}>Check again</Button></div>
+      {/if}
+    </div>
+  </Panel>
+{:else}
 <Panel {title} {id} level={3} description="Wake this PC from a device, and let it sleep when nobody uses it.">
   {#snippet actions()}
     {#if ready}<StatusPill status={ready.status} label={ready.label} />{/if}
   {/snippet}
+  <Autostart />
   {#if settings}<div class="settings">{@render settings()}</div>{/if}
   {#if power && ready && idle}
     <div class="stack">
@@ -189,7 +226,7 @@
 
       <dl class="facts">
         <dt>Sleep</dt><dd>{sleepState(power)}</dd>
-        {#if !linuxHost}<dt>Fast Startup</dt><dd>{fastStartup(power)}</dd>{/if}
+        {#if windowsHost}<dt>Fast Startup</dt><dd>{fastStartup(power)}</dd>{/if}
         <dt>Sleep after idle</dt>
         <dd>
           <span class="tone-{idle.tone}">{idle.title}</span>
@@ -206,6 +243,7 @@
     </div>
   {:else}<LoadState error={loadError} what="the wake status" slow="The first check reads every network adapter and can take half a minute." onretry={() => load(true)} />{/if}
 </Panel>
+{/if}
 
 <style>
   /* Setting rows reach the panel's edges, above the status. */
