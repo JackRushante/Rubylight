@@ -30,7 +30,7 @@ commit whose workflows differ from those at main's head, and main moves on while
 main's newest workflows, which are also the ones that build it, and is tagged before anything is built or signed.
 """
 import argparse, base64, itertools, json, math, os, pathlib, re, subprocess, sys, tempfile, time
-import signed_files
+import fragments, signed_files
 sys.path.append(str(pathlib.Path(__file__).resolve().parents[2] / 'client/scripts'))
 import signing_logins
 from signed_files import Refused, api
@@ -153,16 +153,73 @@ def plain(subject):
     return re.sub(r'@(?=\w)', '@\u200b', text)
 
 
-def notes(tag, commit, previous, full, lines):
+def fragments_at(commit):
+    """The release-note fragments a commit holds, and their blobs."""
+    lines = git('ls-tree', commit, '--', f'{fragments.NOTES_D}/').splitlines()
+    return {line.split('\t')[1]: line.split()[2] for line in lines if line.endswith('.md') and not line.lower().endswith('/readme.md')}
+
+
+def news(previous, commit):
+    """What the fragments say to players: the headline if it is new, [(topic, bullet)] that are new since the previous
+    beta or full release, and those that an earlier beta had already. A full release empties the folder."""
+    before, now = fragments_at(previous), fragments_at(commit)
+    headline, new, known = '', [], []
+    for path, blob in sorted(now.items()):
+        text = git('show', blob)
+        fresh = before.get(path) != blob
+        if path.endswith(f'/{fragments.HEADLINE}'):
+            headline = re.sub(r'(?s)<!--.*?-->', '', text).strip() if fresh else ''
+            continue
+        topic, lines = fragments.parse(text, path)
+        bullets = re.split(r'\n(?=- )', '\n'.join(lines))
+        (new if fresh else known).extend((topic, bullet) for bullet in bullets)
+    return headline, new, known
+
+
+def grouped(bullets, level):
+    """The bullets under their topics, those without one last. The topic with the most to tell comes first."""
+    topics = {}
+    for topic, bullet in bullets:
+        topics.setdefault(topic, []).append(bullet)
+    order = sorted(topics, key=lambda topic: (not topic, -len(topics[topic])))
+    return '\n\n'.join(f'{level} {topic or "And more"}\n\n' * (len(topics) > 1 or bool(topic)) + '\n'.join(topics[topic]) for topic in order)
+
+
+def thanked(bullets):
+    """The bullets without their thanks, and the thanks, each with what it is for."""
+    rest, thanks = [], []
+    for topic, bullet in bullets:
+        if found := re.fullmatch(r'(?s)(- (\*\*.+?\*\*)?.*?)\s(Thanks to .*)', bullet):
+            bullet = found[1]
+            thanks.append(f'- {found[2] + " " if found[2] else ""}{found[3]}')
+        rest.append((topic, bullet))
+    return rest, thanks
+
+
+def notes(tag, commit, previous, full, lines, told=('', [], [])):
     run = f'{PAGE}/actions/runs/{os.environ["GITHUB_RUN_ID"]}' if 'GITHUB_RUN_ID' in os.environ else f'{PAGE}/actions/workflows/beta.yml'
-    return '\n\n'.join([
+    version, files = tag[1:], f'{PAGE}/releases/download/{tag}'
+    headline, new, known = told
+    new, thanks = thanked(new)
+    subjects = '\n'.join(f'- {line}' for line in lines) or '- Nothing in Rubylight itself.'
+    folded = '<details><summary>{}</summary>\n\n{}\n\n</details>'.format
+    return '\n\n'.join(part for part in [
+        headline or '**The newest Rubylight, before everyone else gets it.**',
+        f'**[Download for Windows]({files}/rubylight-setup-{version}.exe)** · [Portable ZIP]({files}/rubylight-{version}-windows-x64.zip) · '
+        f'[Debian and Ubuntu]({files}/rubylight-{version}-linux-x86_64.deb) · [Fedora and openSUSE]({files}/rubylight-{version}-linux-x86_64.rpm) · '
+        f'[Arch Linux]({files}/rubylight-{version}-linux-x86_64.pkg.tar.zst) · [Mac]({files}/rubylight-{version}-macos-arm64.dmg) (follows a little later)',
+        '**Already on Rubylight?** Turn on **Settings → This PC → Updates → Beta releases**, and it offers you the newest beta.',
+        '### Thank you!\n\n' + '\n'.join(thanks) if thanks else '',
+        f'### New since {previous[1:]}',
+        grouped(new, '####') or subjects,
+        folded(f'Already in the betas since {full[1:]}', grouped(known, '####')) if known else '',
+        folded('Every change, one by one', subjects) if new else '',
+        '### Good to know',
         f'This is a beta release for experienced players: the newest features and fixes, with a rough edge now and then. To go back to '
         f'the weekly version, turn off **Beta releases**, uninstall Rubylight, keep your settings and install [{full[1:]}]({PAGE}/releases/tag/{full}) '
         'again. Or stay on this one until the next weekly version is offered to you.',
-        f'## Changes since {previous[1:]}',
-        '\n'.join(f'- {line}' for line in lines) or '- Nothing in Rubylight itself.',
         f'[Every change since {previous[1:]}]({PAGE}/compare/{previous}...{tag}) · [How it was built]({run}), from {commit[:10]} on main',
-    ]) + '\n'
+    ] if part) + '\n'
 
 
 def version_tree(commit, version, workflows):
@@ -237,7 +294,7 @@ def plan(file, rehearse):
     taken = [made['tag'] for made in every] + git('tag', '--list', f'{base}-beta.*').splitlines()
     number = max((key(tag)[3] for tag in taken if tag.startswith(f'{base}-beta.') and key(tag)), default=0) + 1
     tag = f'{base}-beta.{number}'
-    file.write_text(notes(tag, commit, previous, full, lines), encoding='utf-8', newline='\n')
+    file.write_text(notes(tag, commit, previous, full, lines, news(previous, commit)), encoding='utf-8', newline='\n')
     print(f'::notice::{tag} from {commit}, {len(lines)} changes since {previous}')
     made = version_commit(commit, tag[1:])
     git('-c', 'credential.helper=!gh auth git-credential', 'push', '--quiet', 'origin', f'{made}:refs/tags/{tag}')
