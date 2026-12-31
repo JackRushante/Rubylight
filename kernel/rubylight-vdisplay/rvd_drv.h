@@ -48,6 +48,12 @@
 #define drm_atomic_commit_put	drm_atomic_state_put
 #endif
 
+/* Renamed in 6.16. These take the reservation lock themselves, as the new ones do. */
+#ifdef RVD_HAVE_VMAP_UNLOCKED
+#define drm_gem_vmap		drm_gem_vmap_unlocked
+#define drm_gem_vunmap		drm_gem_vunmap_unlocked
+#endif
+
 #define RVD_VERSION		"1.0.0"
 
 #define RVD_SLOTS		16	/* DRM allows 32 planes: two per slot */
@@ -65,6 +71,13 @@
 #define RVD_LUT_SIZE		1024
 #define RVD_STANDBY_NS		(NSEC_PER_SEC / 4)
 #define RVD_MAX_RATE_PPB	5000000
+
+/* DRM warns about a driver without a date when a program asks for its version. */
+#ifdef RVD_HAVE_DRIVER_DATE
+#define RVD_DRIVER_DATE		.date = "20261231",
+#else
+#define RVD_DRIVER_DATE
+#endif
 
 struct rvd_device;
 

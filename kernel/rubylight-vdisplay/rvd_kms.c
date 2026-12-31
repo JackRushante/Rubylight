@@ -1240,8 +1240,20 @@ err_planes:
 	return ret;
 }
 
+#ifndef RVD_HAVE_FB_INFO
+static struct drm_framebuffer *fb_create_lookup(struct drm_device *dev, struct drm_file *file,
+						const struct drm_mode_fb_cmd2 *cmd)
+{
+	return rvd_fb_create(dev, file, drm_get_format_info(dev, cmd), cmd);
+}
+#endif
+
 static const struct drm_mode_config_funcs mode_config_funcs = {
+#ifdef RVD_HAVE_FB_INFO
 	.fb_create = rvd_fb_create,
+#else
+	.fb_create = fb_create_lookup,
+#endif
 	.atomic_check = drm_atomic_helper_check,
 	.atomic_commit = atomic_commit,
 };
