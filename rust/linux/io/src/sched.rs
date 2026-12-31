@@ -495,7 +495,6 @@ mod tests {
             assert_eq!(Helpers::current(5).count(), 0);
             assert!(!watched() && !watch::is_realtime(thread_id()));
             answer(|| true);
-            ASKED.set(0);
             let first = Helpers::current(5);
             if first.count() == 0 {
                 eprintln!("not run: no realtime priority here");
@@ -506,9 +505,11 @@ mod tests {
             assert!(watched());
             drop(second);
             assert!(!watched() && watch::is_realtime(thread_id()));
+            // Counted from here: the first realtime thread of a process asks for the watcher's too.
+            ASKED.set(0);
             answer(|| false);
             let next = Helpers::current(5);
-            assert_eq!((next.count(), ASKED.get()), (1, 1));
+            assert_eq!((next.count(), ASKED.get()), (1, 0));
             assert!(watched() && watch::is_realtime(thread_id()));
         })
         .join()
