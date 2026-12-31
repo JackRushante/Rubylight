@@ -123,8 +123,35 @@ class Plan(Repository):
                  release('v9.8.1-beta.11', draft=True)]
         values, _, notes = self.plan(every, second)
         self.assertEqual(values['tag'], 'v9.8.1-beta.12')
-        self.assertIn('## Changes since 9.8.1-beta.10\n\n- Second change\n', notes)
+        self.assertIn('### New since 9.8.1-beta.10\n\n- Second change\n', notes)
         self.assertNotIn('First change', notes)
+
+    def test_the_text_is_what_the_fragments_say_to_players(self):
+        folder = 'rust/release/notes.d'
+        self.commit('One', f'{folder}/b-sound.md', '# Linux\n- **Sound returns.** It did not. Thanks to **Ada** (@ada, #7).\n- **Pads.** They work.\n')
+        self.commit('Two', f'{folder}/a-start.md', '<!-- not for players -->\n- **It starts.** Sooner,\n  and better.\n')
+        self.commit('Three', f'{folder}/headline.md', '**A loud day.**\n')
+        first = self.commit('Four')
+        _, _, notes = self.plan([release(f'v{FULL}')], first)
+        self.assertTrue(notes.startswith('**A loud day.**\n\n**[Download for Windows](https://github.com/RamazanKara/Rubylight/releases/download/v9.8.1-beta.1/rubylight-setup-9.8.1-beta.1.exe)**'))
+        self.assertIn('### Thank you!\n\n- **Sound returns.** Thanks to **Ada** (@ada, #7).\n\n'
+                      f'### New since {FULL}\n\n#### Linux\n\n- **Sound returns.** It did not.\n- **Pads.** They work.\n\n'
+                      '#### And more\n\n- **It starts.** Sooner,\n  and better.\n\n<details><summary>Every change, one by one</summary>\n\n- Four\n', notes)
+        self.assertNotIn('not for players', notes)
+        # The next one: only what is new or reworded, what players had already is folded, and the headline is used up.
+        self.git('tag', 'v9.8.1-beta.1', first)
+        self.commit('Five', f'{folder}/a-start.md', '# Windows\n- **It starts at once.**\n')
+        second = self.commit('Six')
+        _, _, notes = self.plan([release(f'v{FULL}'), release('v9.8.1-beta.1')], second)
+        self.assertNotIn('A loud day', notes)
+        self.assertIn('### New since 9.8.1-beta.1\n\n#### Windows\n\n- **It starts at once.**\n\n'
+                      f'<details><summary>Already in the betas since {FULL}</summary>\n\n#### Linux\n\n- **Sound returns.**', notes)
+        self.assertNotIn('### Thank you!', notes)
+        # Without a new fragment, the subjects are the text.
+        self.git('tag', 'v9.8.1-beta.2', second)
+        _, _, notes = self.plan([release(f'v{FULL}'), release('v9.8.1-beta.2')], self.commit('Seven'))
+        self.assertIn('### New since 9.8.1-beta.2\n\n- Seven\n\n<details><summary>Already in', notes)
+        self.assertNotIn('one by one', notes)
 
     def test_there_is_none_without_a_change_to_the_host(self):
         same = self.git('rev-parse', f'v{FULL}')

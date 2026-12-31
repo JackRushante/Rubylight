@@ -193,6 +193,7 @@ class ReleaseVersions(unittest.TestCase):
         (fragments / 'b-usb.md').write_text('# USB\n<!-- host side -->\n- USB forwarding.\n  Experimental.\n',
                                             encoding='utf-8')
         (fragments / 'a-hdr.md').write_text('## en\n\n- Dolby Vision.\n- HLG.\n', encoding='utf-8')
+        (fragments / 'headline.md').write_text("**Only for a beta's page.**\n", encoding='utf-8')
         major, minor, patch = map(int, self.version.split('-')[0].split('.'))
         new = f'{major}.{minor}.{patch + 1}'
         result = self.run_tool('bump.py', new)
