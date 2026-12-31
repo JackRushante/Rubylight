@@ -1,6 +1,7 @@
-//! Physical-display WGC post-open stall detector and bounded Desktop Duplication fallback state.
+//! Captures that fall silent after opening: the bounded reopen after a display change, and a physical
+//! display's stall detector with its Desktop Duplication fallback.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long a physical display's Windows Graphics Capture may deliver at most
 /// two frames after opening before recovery runs (first a clean WGC reopen,
@@ -109,5 +110,39 @@ impl PhysicalWgcStall {
             PhysicalWgcRecovery::None
         };
         (diag, recovery)
+    }
+}
+
+/// Windows finishes a change of the displays about half a second after it shows it. A Windows
+/// Graphics Capture that opened again in between delivers a few pictures and then stays silent
+/// without an error (#482), so one that goes quiet soon after such a change opens once more. A
+/// still desktop is quiet as well: nobody sees that one open again, and it does so only
+/// [`Self::TRIES`] times.
+#[derive(Debug, Default)]
+pub(super) struct QuietAfterChange {
+    until: Option<Instant>,
+    tries: u8,
+}
+
+impl QuietAfterChange {
+    const WINDOW: Duration = Duration::from_secs(5);
+    const QUIET: Duration = Duration::from_millis(500);
+    const TRIES: u8 = 2;
+
+    /// The capture opened again because of its display.
+    pub(super) fn changed(&mut self, now: Instant) {
+        self.until = Some(now + Self::WINDOW);
+        self.tries = 0;
+    }
+
+    /// Whether to open the capture once more, `idle` after its last picture.
+    pub(super) fn open_again(&mut self, idle: Duration, backend: &str, now: Instant) -> bool {
+        let due = !cfg!(all(target_os = "linux", not(test)))
+            && backend == "wgc"
+            && idle >= Self::QUIET
+            && self.tries < Self::TRIES
+            && self.until.is_some_and(|until| now < until);
+        self.tries += u8::from(due);
+        due
     }
 }

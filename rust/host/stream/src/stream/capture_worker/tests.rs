@@ -682,3 +682,26 @@ fn failed_duplication_rearms_after_leaving_fullscreen() {
     assert!(fullscreen_attempt_ended(&mut tried, Duration::from_secs(2)));
     assert!(!tried);
 }
+
+/// A capture that went quiet after a display change opens once more, a still desktop only so
+/// often, and one whose display nobody touched never.
+#[test]
+fn a_capture_quiet_after_a_display_change_opens_again_at_most_twice() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let quiet_for = Duration::from_millis(500);
+    let mut quiet = QuietAfterChange::default();
+    assert!(!quiet.open_again(Duration::from_secs(60), "wgc", start));
+
+    quiet.changed(start);
+    assert!(!quiet.open_again(Duration::from_millis(499), "wgc", at(700)));
+    assert!(!quiet.open_again(quiet_for, "ddx", at(700)));
+    assert!(quiet.open_again(quiet_for, "wgc", at(700)));
+    assert!(quiet.open_again(quiet_for, "wgc", at(1500)));
+    assert!(!quiet.open_again(quiet_for, "wgc", at(2300)));
+
+    // The next change starts over; long after it a quiet capture is a still desktop.
+    quiet.changed(at(10_000));
+    assert!(quiet.open_again(quiet_for, "wgc", at(10_800)));
+    assert!(!quiet.open_again(quiet_for, "wgc", at(15_000)));
+}
