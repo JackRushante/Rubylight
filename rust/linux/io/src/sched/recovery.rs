@@ -27,8 +27,9 @@ struct Retry {
     /// What is left of [`TRIES`]; 0 once the thread has had its return.
     tries: u8,
 }
-/// How often a thread may be raised for its one return. It can wake meanwhile, and rtkit grants
-/// 25 requests in 20 seconds.
+/// How often the priority may be asked for, for a thread's one return. The thread can wake
+/// meanwhile, and rtkit grants 25 requests in 20 seconds. More do not help a thread that never
+/// sleeps as long as rtkit takes, about 6 ms.
 const TRIES: u8 = 4;
 
 /// Priority 0 for a thread that gives its own up.
@@ -117,7 +118,7 @@ fn monitor(fd: i32) {
 enum Look {
     /// It is realtime, or has had its return.
     Nothing,
-    /// It works. A thread that spins is never seen otherwise.
+    /// It works, or the priority was refused. A thread that spins is never seen otherwise.
     Awake,
     Returned,
 }
@@ -134,7 +135,7 @@ fn look(index: usize) -> Look {
     }
     retry.tries -= 1;
     if !make_realtime(tid, retry.priority) {
-        return Look::Nothing;
+        return Look::Awake;
     }
     // The kernel forgets what a thread worked before only when it wakes as a realtime one. rtkit
     // takes a moment: raised after it woke, the thread would be over its limit at once.
@@ -156,17 +157,23 @@ fn asleep(tid: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sched::{Raised, tests::alone, thread_id};
+    use crate::sched::{
+        Raised,
+        tests::{alone, answer},
+        thread_id, watch,
+    };
     use std::time::Instant;
 
     fn realtime() -> bool {
         // SAFETY: 0 is the calling thread.
         unsafe { libc::sched_getscheduler(0) & !RESET_ON_FORK != libc::SCHED_OTHER }
     }
-    fn work(time: Duration) {
-        let start = Instant::now();
-        while start.elapsed() < time {
-            std::hint::black_box(0);
+    /// Of the thread's own CPU time, which is what the limits count. `during` runs all the while.
+    fn work(time: Duration, mut during: impl FnMut()) {
+        let now = || watch::cpu(thread_id()).unwrap();
+        let start = now();
+        while now() - start < time {
+            during();
         }
     }
     /// What `run` tells on a realtime thread, or None, saying so, where there is no such priority.
@@ -184,15 +191,33 @@ mod tests {
         .unwrap()
     }
 
-    /// At 120 pictures a second it is asleep for a fifth of the time, so one look often misses it.
+    /// At 120 pictures a second it is asleep for a fifth of the time, so a look often misses it.
     #[test]
     fn a_busy_stream_thread_is_realtime_again_after_one_long_stretch() {
+        // SAFETY: the structure is live and all zeroes are valid.
+        let direct = unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            libc::getrlimit(libc::RLIMIT_RTPRIO, &mut limit) == 0 && limit.rlim_cur >= 5
+        };
+        if !direct {
+            eprintln!("not run: a request to rtkit takes longer than this thread sleeps");
+            return;
+        }
         let back = raised(|| {
-            work(Duration::from_millis(170));
+            // Until it is put back and no longer: a page fault can look like sleep, and the thread
+            // would have its return while it still works.
+            let start = Instant::now();
+            while realtime() && start.elapsed() < Duration::from_secs(10) {
+                work(Duration::from_millis(1), || ());
+            }
             let lost = !realtime();
             let start = Instant::now();
+            // Past the first look, which so never finds it asleep.
+            while !realtime() && start.elapsed() < WAIT + Duration::from_millis(100) {
+                work(Duration::from_millis(1), || ());
+            }
             while !realtime() && start.elapsed() < Duration::from_secs(5) {
-                work(Duration::from_micros(6500));
+                work(Duration::from_micros(6500), || ());
                 std::thread::sleep(Duration::from_micros(1800));
             }
             (lost, realtime(), start.elapsed())
@@ -208,10 +233,13 @@ mod tests {
     fn a_thread_that_works_too_long_again_and_again_returns_once() {
         let stretches = raised(|| {
             let start = Instant::now();
-            let mut stretches = 0;
+            let (mut stretches, mut had) = (0, false);
             while start.elapsed() < Duration::from_secs(4) {
-                stretches += u32::from(realtime());
-                work(Duration::from_millis(150));
+                work(Duration::from_millis(150), || {
+                    let has = realtime();
+                    stretches += u32::from(has && !had);
+                    had = has;
+                });
                 std::thread::sleep(Duration::from_millis(50));
             }
             stretches
@@ -237,6 +265,17 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         arm(index, 5);
         REALTIME[index].store(tid, Ordering::Release);
+        // Refused, it is looked at again, and each request counts.
+        answer(|| false);
+        for _ in 1..TRIES {
+            assert_eq!(look(index), Look::Awake);
+        }
+        answer(|| true);
+        let last = look(index);
+        assert!(matches!(last, Look::Awake | Look::Returned));
+        assert_eq!(look(index), Look::Nothing);
+
+        arm(index, 5);
         let looks: Vec<_> = (0..10)
             .map(|_| {
                 let seen = look(index);

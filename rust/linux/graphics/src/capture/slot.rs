@@ -99,11 +99,12 @@ pub(super) struct Runner {
 }
 impl Runner {
     /// Runs `open` on a thread of its own and waits for its word, then goes on there with `run`,
-    /// whose error ends the capture. The thread is realtime only during `run`.
+    /// whose error ends the capture. The thread is realtime only during `run`, and what was opened
+    /// is closed after the owner can read the error: a driver may take long for that.
     pub fn start<T: 'static>(
         name: &str,
         open: impl FnOnce(&Slot) -> Result<T> + Send + 'static,
-        run: impl FnOnce(&Slot, T, &mut Realtime) -> Result<()> + Send + 'static,
+        run: impl FnOnce(&Slot, &mut T, &mut Realtime) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
         // SAFETY: a new descriptor, owned here alone.
         let wake = unsafe {
@@ -123,7 +124,7 @@ impl Runner {
         let thread = std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                let capture = match open(&shared) {
+                let mut capture = match open(&shared) {
                     Ok(capture) => capture,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -131,7 +132,9 @@ impl Runner {
                     }
                 };
                 let _ = ready.send(Ok(()));
-                if let Err(error) = run(&shared, capture, &mut Realtime::new()) {
+                // Declared after the capture, so it is gone before that closes.
+                let mut priority = Realtime::new();
+                if let Err(error) = run(&shared, &mut capture, &mut priority) {
                     shared.fail(error);
                 }
             })?;
@@ -179,11 +182,6 @@ impl Drop for Runner {
 /// [`Realtime::without`].
 #[test]
 fn a_capture_is_realtime_only_while_it_runs() {
-    fn realtime() -> bool {
-        // SAFETY: only reads the calling thread's policy.
-        let policy = unsafe { libc::sched_getscheduler(0) };
-        policy & !libc::SCHED_RESET_ON_FORK != libc::SCHED_OTHER
-    }
     let (tell, told) = mpsc::channel();
     let runner = Runner::start(
         "test order",
@@ -191,22 +189,49 @@ fn a_capture_is_realtime_only_while_it_runs() {
         move |_, opening, priority| {
             let running = realtime();
             let reopening = priority.without(realtime);
-            let _ = tell.send((opening, running, reopening, realtime()));
-            anyhow::bail!("the end")
+            let asked = priority.0.is_some();
+            let _ = tell.send((*opening, running, reopening, asked, realtime()));
+            Ok(())
         },
+    );
+    let _runner = runner.unwrap();
+    let (opening, running, reopening, asked, again) = told.recv().unwrap();
+    assert!(!opening && !reopening && asked);
+    if !running {
+        eprintln!("not run: no realtime priority here");
+    } else if !again {
+        // rtkit grants only so many requests in a while.
+        eprintln!("not run: the second request for realtime priority was refused");
+    }
+}
+#[cfg(test)]
+fn realtime() -> bool {
+    // SAFETY: only reads the calling thread's policy.
+    let policy = unsafe { libc::sched_getscheduler(0) };
+    policy & !libc::SCHED_RESET_ON_FORK != libc::SCHED_OTHER
+}
+#[test]
+fn the_owner_reads_the_error_before_the_capture_closes() {
+    use std::time::Duration;
+    /// A capture whose driver takes long to close.
+    struct Slow(mpsc::Receiver<()>, mpsc::Sender<bool>);
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            let _ = self.1.send(realtime());
+            let _ = self.0.recv_timeout(Duration::from_secs(10));
+        }
+    }
+    let (close, closes) = mpsc::channel();
+    let (tell, told) = mpsc::channel();
+    let runner = Runner::start(
+        "test end",
+        move |_| Ok(Slow(closes, tell)),
+        |_, _, _| anyhow::bail!("the end"),
     )
     .unwrap();
-    let (opening, running, reopening, again) = told.recv().unwrap();
-    assert!(!opening && !reopening);
-    if running {
-        assert!(again);
-    } else {
-        eprintln!("not run: no realtime priority here");
-    }
-    // The error of a running capture reaches its owner.
-    let until = Instant::now() + std::time::Duration::from_secs(5);
-    while runner.take().is_ok() {
-        assert!(Instant::now() < until);
-        std::thread::yield_now();
-    }
+    let closing_realtime = told.recv().unwrap();
+    let read = runner.take();
+    close.send(()).unwrap();
+    assert_eq!(read.err().unwrap().to_string(), "the end");
+    assert!(!closing_realtime);
 }

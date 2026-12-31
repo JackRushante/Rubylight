@@ -12,6 +12,18 @@ fn the_hosts_sink_delivers_one_packet_per_cycle() {
     let Some(_server) = (unsafe { pipewire::serve(directory.path()) }) else {
         return;
     };
+    // Where the kernel grants realtime priority by itself, rtkit is not needed.
+    let direct = {
+        // SAFETY: a live structure, and the environment as above.
+        unsafe {
+            let mut limit: libc::rlimit = std::mem::zeroed();
+            assert_eq!(libc::getrlimit(libc::RLIMIT_RTPRIO, &mut limit), 0);
+            if limit.rlim_cur >= 20 {
+                std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent");
+            }
+            limit.rlim_cur >= 20
+        }
+    };
     let config = butterpollo_config::config::Config::parse("").unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     // The session manager publishes the default devices a moment after it starts.
@@ -117,46 +129,100 @@ fn the_hosts_sink_delivers_one_packet_per_cycle() {
     };
     let mut stream = route.open_capture(2, 48_000, &name, false).unwrap();
     hears_a_clean_tone(&mut stream);
-    drop((stream, route, reservation, capture, desktop));
-    no_thread_stays_realtime();
+    let playing = data_thread();
+    drop((stream, route, reservation, capture));
+    the_data_thread_keeps_its_priority(playing, &desktop.sink, direct);
 }
 
-/// PipeWire's data thread outlives the streams. Realtime for good, it would keep `rt-watch` awake.
-fn no_thread_stays_realtime() {
-    std::thread::sleep(Duration::from_millis(100));
-    let before = looks_of_the_watcher();
-    if before.is_none() {
+/// PipeWire's data thread outlives the streams. `rt-watch` sleeps while there is none, and the next
+/// stream asks for no priority that the thread still has.
+fn the_data_thread_keeps_its_priority(playing: (i32, (i32, i32)), sink: &str, direct: bool) {
+    let (data, before) = playing;
+    assert!(!the_watch_looks(), "a closed stream is still watched");
+    assert_eq!(data_thread(), playing);
+    if before == (libc::SCHED_OTHER, 0) {
         eprintln!("not run: no realtime priority here");
+        return;
     }
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(
-        looks_of_the_watcher(),
-        before,
-        "rt-watch still looks at threads"
-    );
+    if !direct {
+        eprintln!("not run: rtkit gives the priority here, which cannot be made to refuse");
+        return;
+    }
+    // SAFETY: a live structure, and the policy of a thread of this process. From here on the kernel
+    // refuses realtime priority, and rtkit is out of reach.
+    unsafe {
+        let mut limit: libc::rlimit = std::mem::zeroed();
+        assert_eq!(libc::getrlimit(libc::RLIMIT_RTPRIO, &mut limit), 0);
+        limit.rlim_cur = 0;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_RTPRIO, &limit), 0);
+    }
+    let stream = delivering(sink);
+    assert!(the_watch_looks(), "the second stream asked");
+    assert_eq!(data_thread(), (data, before));
+    drop(stream);
+    assert!(!the_watch_looks());
+
+    // A thread that lost the priority asks, in vain here, and plays on as it is.
+    let none = libc::sched_param { sched_priority: 0 };
+    let ordinary = libc::SCHED_OTHER | libc::SCHED_RESET_ON_FORK;
+    // SAFETY: a live structure and a thread of this process.
+    let set = unsafe { libc::sched_setscheduler(data, ordinary, &none) };
+    assert_eq!(set, 0);
+    let stream = delivering(sink);
+    assert!(!the_watch_looks());
+    assert_eq!(data_thread(), (data, (libc::SCHED_OTHER, 0)));
+    drop(stream);
 }
-/// How often `rt-watch` went to sleep, if it runs. No other thread may be realtime.
-fn looks_of_the_watcher() -> Option<String> {
-    let mut looks = None;
-    for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
-        let read = |file| std::fs::read_to_string(task.path().join(file)).unwrap_or_default();
-        let name = read("comm");
-        if name.trim_end() == "rt-watch" {
-            looks = read("status")
-                .lines()
-                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
-                .map(str::to_owned);
-            continue;
-        }
-        let id = task.file_name().to_str().unwrap().parse().unwrap();
-        // SAFETY: only reads the policy of a thread of this process.
-        let policy = unsafe { libc::sched_getscheduler(id) };
-        assert!(
-            policy < 0 || policy & !libc::SCHED_RESET_ON_FORK == libc::SCHED_OTHER,
-            "{name}"
-        );
+/// A capture of `sink` that has brought its first packet.
+fn delivering(sink: &str) -> Loopback {
+    let mut capture = Loopback::new_sink_traced(2, sink, false).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !capture.read_into(240, &mut Vec::new()).unwrap() {
+        assert!(Instant::now() < until, "no packet");
+        capture.wait(Duration::from_millis(50));
     }
-    looks
+    capture
+}
+/// The thread's number, its policy and its priority.
+fn data_thread() -> (i32, (i32, i32)) {
+    let thread = threads()
+        .find(|(_, name)| name.starts_with("data-loop"))
+        .expect("PipeWire's data thread")
+        .0;
+    let mut param = libc::sched_param { sched_priority: 0 };
+    // SAFETY: a live structure and a thread of this process.
+    let policy = unsafe {
+        assert_eq!(libc::sched_getparam(thread, &mut param), 0);
+        libc::sched_getscheduler(thread)
+    };
+    let policy = policy & !libc::SCHED_RESET_ON_FORK;
+    (thread, (policy, param.sched_priority))
+}
+/// Whether `rt-watch` looks at threads: how often it goes to sleep tells.
+fn the_watch_looks() -> bool {
+    let looks = || {
+        let (thread, _) = threads().find(|(_, name)| name == "rt-watch")?;
+        std::fs::read_to_string(format!("/proc/self/task/{thread}/status"))
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+            .map(str::to_owned)
+    };
+    // It notices a closed stream at its next look.
+    std::thread::sleep(Duration::from_millis(200));
+    let before = looks();
+    std::thread::sleep(Duration::from_millis(300));
+    looks() != before
+}
+fn threads() -> impl Iterator<Item = (i32, String)> {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .flatten()
+        .filter_map(|task| {
+            let name = std::fs::read_to_string(task.path().join("comm")).ok()?;
+            let thread = task.file_name().to_str()?.parse().ok()?;
+            Some((thread, name.trim_end().to_owned()))
+        })
 }
 
 /// The game's level on each side, in dB below full scale.

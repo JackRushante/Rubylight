@@ -100,7 +100,7 @@ impl Session {
             Ok((capture, options, buffers, device))
         };
         let runner = Runner::start("desktop-capture", open, move |slot, opened, priority| {
-            let (mut capture, mut options, buffers, device) = opened;
+            let (capture, options, buffers, device) = opened;
             while !slot.stopped() {
                 let cursor = wanted.load(Ordering::Acquire);
                 let refused = options.dmabuf.is_some() && device.through_memory();
@@ -115,7 +115,7 @@ impl Session {
                     options.cursor = cursor;
                     Err(Error::Changed)
                 } else {
-                    step(&mut capture, &device, desktop, slot)
+                    step(capture, device, desktop, slot)
                 };
                 let Err(error) = step else { continue };
                 device.update(|shown| shown.cursor = None);
@@ -124,13 +124,13 @@ impl Session {
                 }
                 // What stood against GPU buffers may be gone, such as a turned monitor.
                 if !device.through_memory() {
-                    options.dmabuf.clone_from(&buffers);
+                    options.dmabuf.clone_from(buffers);
                 }
                 let reopened = priority.without(|| {
-                    let next = reopen(&mut options, &device, slot)?;
+                    let next = reopen(options, device, slot)?;
                     Ok::<_, anyhow::Error>(next.map(|next| {
-                        capture = next;
-                        refresh(&device);
+                        *capture = next;
+                        refresh(device);
                     }))
                 })?;
                 if reopened.is_none() {
@@ -325,7 +325,7 @@ mod tests {
             }
             Ok(())
         };
-        let runner = Runner::start("test cast", |_| Ok(()), move |slot, (), _| run(slot)).unwrap();
+        let runner = Runner::start("test cast", |_| Ok(()), move |slot, _, _| run(slot)).unwrap();
         let mut session = Session {
             runner,
             cursor: Arc::default(),

@@ -723,7 +723,8 @@ struct User {
     samples: Arc<dyn Samples>,
     streaming: AtomicBool,
     failed: Mutex<Option<String>>,
-    /// PipeWire's data thread, realtime while a stream needs it. The thread itself lives on.
+    /// PipeWire's data thread, watched while a stream needs it. The thread itself lives on, and
+    /// keeps its priority for the next stream.
     raised: OnceLock<crate::sched::Helpers>,
 }
 pub(crate) struct Stream {

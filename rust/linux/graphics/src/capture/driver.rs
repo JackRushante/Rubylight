@@ -61,9 +61,7 @@ impl Session {
             state.start(slot)?;
             Ok(state)
         };
-        let runner = Runner::start("display-capture", open, |slot, mut state, _| {
-            state.run(slot)
-        })?;
+        let runner = Runner::start("display-capture", open, |slot, state, _| state.run(slot))?;
         Ok(Some(Self {
             runner,
             wanted,
