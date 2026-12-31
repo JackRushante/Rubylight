@@ -75,19 +75,36 @@ impl Slot {
     }
 }
 
+/// The realtime priority of a running capture's thread. A graphics driver that starts or compiles
+/// must not do so with it: the kernel ends the process of a realtime thread that works for long
+/// (#485).
+pub(super) struct Realtime(Option<super::Priority>);
+impl Realtime {
+    fn new() -> Self {
+        Self(Some(super::Priority::input()))
+    }
+    /// Opens something on the thread as an ordinary one.
+    pub fn without<T>(&mut self, open: impl FnOnce() -> T) -> T {
+        self.0 = None;
+        let opened = open();
+        *self = Self::new();
+        opened
+    }
+}
+
 /// A capture on its own thread.
 pub(super) struct Runner {
     slot: Arc<Slot>,
     thread: Option<JoinHandle<()>>,
 }
 impl Runner {
-    /// Starts `run` and waits for its word that the capture is open. Its thread is an ordinary one
-    /// until `run` raises it: a graphics driver that starts or compiles must not do so on a
-    /// realtime thread, for which the kernel ends the process (#485).
-    pub fn start<T: Send + 'static>(
+    /// Runs `open` on a thread of its own and waits for its word, then goes on there with `run`,
+    /// whose error ends the capture. The thread is realtime only during `run`.
+    pub fn start<T: 'static>(
         name: &str,
-        run: impl FnOnce(&Slot, mpsc::SyncSender<Result<T>>) + Send + 'static,
-    ) -> Result<(Self, T)> {
+        open: impl FnOnce(&Slot) -> Result<T> + Send + 'static,
+        run: impl FnOnce(&Slot, T, &mut Realtime) -> Result<()> + Send + 'static,
+    ) -> Result<Self> {
         // SAFETY: a new descriptor, owned here alone.
         let wake = unsafe {
             let fd = libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
@@ -105,15 +122,27 @@ impl Runner {
         let shared = slot.clone();
         let thread = std::thread::Builder::new()
             .name(name.into())
-            .spawn(move || run(&shared, ready))?;
+            .spawn(move || {
+                let capture = match open(&shared) {
+                    Ok(capture) => capture,
+                    Err(error) => {
+                        let _ = ready.send(Err(error));
+                        return;
+                    }
+                };
+                let _ = ready.send(Ok(()));
+                if let Err(error) = run(&shared, capture, &mut Realtime::new()) {
+                    shared.fail(error);
+                }
+            })?;
         let runner = Self {
             slot,
             thread: Some(thread),
         };
-        let opened = opened
+        opened
             .recv()
             .map_err(|_| anyhow::anyhow!("the capture ended while it opened"))??;
-        Ok((runner, opened))
+        Ok(runner)
     }
     pub fn take(&self) -> Result<Option<GpuImage>> {
         let mut latest = self
@@ -144,13 +173,40 @@ impl Drop for Runner {
     }
 }
 
-/// Where nothing grants realtime priority here, this shows nothing.
+/// Every capture opens and runs through [`Runner::start`], so this holds for the test of the encoder
+/// in `compositor::settle` too, which is part of its `open`. It does not see a capture that raises
+/// its thread by itself, nor work for the driver that is put into `run` outside of
+/// [`Realtime::without`].
 #[test]
-fn a_capture_opens_on_an_ordinary_thread() {
-    let (_runner, policy) = Runner::start("test open", |_, ready| {
+fn a_capture_is_realtime_only_while_it_runs() {
+    fn realtime() -> bool {
         // SAFETY: only reads the calling thread's policy.
-        let _ = ready.send(Ok(unsafe { libc::sched_getscheduler(0) }));
-    })
+        let policy = unsafe { libc::sched_getscheduler(0) };
+        policy & !libc::SCHED_RESET_ON_FORK != libc::SCHED_OTHER
+    }
+    let (tell, told) = mpsc::channel();
+    let runner = Runner::start(
+        "test order",
+        |_| Ok(realtime()),
+        move |_, opening, priority| {
+            let running = realtime();
+            let reopening = priority.without(realtime);
+            let _ = tell.send((opening, running, reopening, realtime()));
+            anyhow::bail!("the end")
+        },
+    )
     .unwrap();
-    assert_eq!(policy & !libc::SCHED_RESET_ON_FORK, libc::SCHED_OTHER);
+    let (opening, running, reopening, again) = told.recv().unwrap();
+    assert!(!opening && !reopening);
+    if running {
+        assert!(again);
+    } else {
+        eprintln!("not run: no realtime priority here");
+    }
+    // The error of a running capture reaches its owner.
+    let until = Instant::now() + std::time::Duration::from_secs(5);
+    while runner.take().is_ok() {
+        assert!(Instant::now() < until);
+        std::thread::yield_now();
+    }
 }

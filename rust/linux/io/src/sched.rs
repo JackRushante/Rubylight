@@ -178,7 +178,7 @@ fn make_realtime(thread: i32, priority: i32) -> bool {
 /// the same CPU: the helper waits for that CPU, and the scheduler moves it only by chance.
 #[derive(Debug)]
 pub struct Helpers {
-    name: &'static str,
+    name: String,
     raised: Vec<i32>,
 }
 /// Helper threads that are realtime: the thread, its place in `REALTIME`, and how many need it.
@@ -187,14 +187,25 @@ static HELPERS: Mutex<Vec<(i32, usize, usize)>> = Mutex::new(Vec::new());
 impl Helpers {
     /// The threads called `name`, realtime until the last holder is gone. `priority` has to be above that of the
     /// threads which wait for them: equal ones take turns only every 100 ms.
-    pub fn realtime(name: &'static str, priority: i32) -> Self {
-        let mut helpers = HELPERS.lock().unwrap_or_else(|e| e.into_inner());
-        let raised = std::fs::read_dir("/proc/self/task")
+    pub fn realtime(name: &str, priority: i32) -> Self {
+        let threads = std::fs::read_dir("/proc/self/task")
             .into_iter()
             .flatten()
             .flatten()
             .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-            .filter(|thread| is_called(*thread, name))
+            .filter(|thread| is_called(*thread, name));
+        Self::raise(name.to_owned(), threads, priority)
+    }
+    /// The calling thread, for what it works for: that may be dropped on another thread.
+    pub(crate) fn current(priority: i32) -> Self {
+        let thread = thread_id();
+        let name = std::fs::read_to_string(format!("/proc/self/task/{thread}/comm"));
+        let name = name.unwrap_or_default().trim_end().to_owned();
+        Self::raise(name, std::iter::once(thread), priority)
+    }
+    fn raise(name: String, threads: impl Iterator<Item = i32>, priority: i32) -> Self {
+        let mut helpers = HELPERS.lock().unwrap_or_else(|e| e.into_inner());
+        let raised = threads
             .filter(|thread| {
                 if let Some(helper) = helpers.iter_mut().find(|helper| helper.0 == *thread) {
                     helper.2 += 1;
@@ -225,7 +236,7 @@ impl Drop for Helpers {
             let (_, slot, _) = helpers.swap_remove(at);
             recovery::arm(slot, 0);
             // It may have ended with what it worked for, and its number may be another's now.
-            if is_called(*thread, self.name) {
+            if is_called(*thread, &self.name) {
                 let _ = set_policy(*thread, libc::SCHED_OTHER | RESET_ON_FORK, 0);
             }
             REALTIME[slot].store(0, Ordering::Release);

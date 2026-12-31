@@ -117,6 +117,46 @@ fn the_hosts_sink_delivers_one_packet_per_cycle() {
     };
     let mut stream = route.open_capture(2, 48_000, &name, false).unwrap();
     hears_a_clean_tone(&mut stream);
+    drop((stream, route, reservation, capture, desktop));
+    no_thread_stays_realtime();
+}
+
+/// PipeWire's data thread outlives the streams. Realtime for good, it would keep `rt-watch` awake.
+fn no_thread_stays_realtime() {
+    std::thread::sleep(Duration::from_millis(100));
+    let before = looks_of_the_watcher();
+    if before.is_none() {
+        eprintln!("not run: no realtime priority here");
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        looks_of_the_watcher(),
+        before,
+        "rt-watch still looks at threads"
+    );
+}
+/// How often `rt-watch` went to sleep, if it runs. No other thread may be realtime.
+fn looks_of_the_watcher() -> Option<String> {
+    let mut looks = None;
+    for task in std::fs::read_dir("/proc/self/task").unwrap().flatten() {
+        let read = |file| std::fs::read_to_string(task.path().join(file)).unwrap_or_default();
+        let name = read("comm");
+        if name.trim_end() == "rt-watch" {
+            looks = read("status")
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                .map(str::to_owned);
+            continue;
+        }
+        let id = task.file_name().to_str().unwrap().parse().unwrap();
+        // SAFETY: only reads the policy of a thread of this process.
+        let policy = unsafe { libc::sched_getscheduler(id) };
+        assert!(
+            policy < 0 || policy & !libc::SCHED_RESET_ON_FORK == libc::SCHED_OTHER,
+            "{name}"
+        );
+    }
+    looks
 }
 
 /// The game's level on each side, in dB below full scale.

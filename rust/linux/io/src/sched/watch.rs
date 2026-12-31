@@ -19,10 +19,11 @@ use std::{
 const LIMIT: Duration = Duration::from_millis(80);
 /// How often the threads are looked at while one of them works, and otherwise.
 const BUSY: Duration = Duration::from_millis(20);
-const IDLE: Duration = Duration::from_millis(50);
+const IDLE: Duration = Duration::from_millis(30);
 /// CPU below which a thread's pauses are not read again, which takes a look into /proc.
 const WORTH: Duration = Duration::from_millis(15);
-/// Above every thread it watches; the most that rtkit grants.
+/// The most that rtkit grants: above every thread it watches but the audio thread. That one is its
+/// equal, or above it where PipeWire raised it by itself.
 const PRIORITY: i32 = 20;
 
 static WATCHER: OnceLock<Option<(Thread, i32)>> = OnceLock::new();
@@ -155,7 +156,9 @@ fn pauses(thread: i32) -> Option<u64> {
 }
 fn is_realtime(thread: i32) -> bool {
     // SAFETY: only reads the policy, and a thread that ended is an error.
-    unsafe { libc::sched_getscheduler(thread) & !RESET_ON_FORK == libc::SCHED_RR }
+    let policy = unsafe { libc::sched_getscheduler(thread) } & !RESET_ON_FORK;
+    // PipeWire makes its data thread realtime too, as the other kind.
+    matches!(policy, libc::SCHED_RR | libc::SCHED_FIFO)
 }
 
 #[cfg(test)]
