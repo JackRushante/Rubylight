@@ -5664,7 +5664,7 @@
 "This device's Work grant does not allow that peripheral class.": "此设备的工作授权不允许该类外设。",
 "This device's bitrate limit was changed after the tip. It stays as it is now.": "在给出提示之后，此设备的码率上限已被更改。它会保持现在的值。",
 "This device's microphone is not played while {value}'s is; it plays once that one stops.": "{value} 的麦克风播放期间，不会播放此设备的麦克风；对方停止后才会播放。",
-"This display can't send HDR from a Mac, so this stream uses 10-bit SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "此显示器无法从 Mac 发送 HDR，因此本次串流使用 10 位 SDR。如需 HDR，请在运行 macOS 15 或更高版本的 Mac 上选择一台物理 HDR 显示器。",
+"This display can't send HDR from a Mac, so this stream uses SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "此显示器无法从 Mac 发送 HDR，因此本次串流使用 SDR。如需 HDR，请在运行 macOS 15 或更高版本的 Mac 上选择一台物理 HDR 显示器。",
 "This feature targets Windows 10 and 11.": "此功能面向 Windows 10 和 11。",
 "This file can’t be restored.": "无法还原此文件。",
 "This folder can’t run the co-op helper": "此文件夹无法运行合作助手",

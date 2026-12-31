@@ -5664,7 +5664,7 @@
 "This device's Work grant does not allow that peripheral class.": "Quyền Làm việc của thiết bị này không cho phép nhóm thiết bị ngoại vi đó.",
 "This device's bitrate limit was changed after the tip. It stays as it is now.": "Giới hạn tốc độ bit của thiết bị này đã được đổi sau khi có mẹo. Giá trị hiện tại được giữ nguyên.",
 "This device's microphone is not played while {value}'s is; it plays once that one stops.": "Micrô của thiết bị này không được phát khi micrô của {value} đang phát; nó sẽ phát khi micrô kia dừng.",
-"This display can't send HDR from a Mac, so this stream uses 10-bit SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "Màn hình này không thể gửi HDR từ máy Mac nên stream này dùng SDR 10 bit. Để có HDR, hãy chọn một màn hình HDR vật lý trên máy Mac chạy macOS 15 trở lên.",
+"This display can't send HDR from a Mac, so this stream uses SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "Màn hình này không thể gửi HDR từ máy Mac nên stream này dùng SDR. Để có HDR, hãy chọn một màn hình HDR vật lý trên máy Mac chạy macOS 15 trở lên.",
 "This feature targets Windows 10 and 11.": "Tính năng này dành cho Windows 10 và 11.",
 "This file can’t be restored.": "Không khôi phục được tệp này.",
 "This folder can’t run the co-op helper": "Thư mục này không chạy được trình hỗ trợ co-op",
