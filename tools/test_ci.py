@@ -2008,6 +2008,12 @@ else ostree --repo="$repo" summary -u "${sign[@]}"; fi
         self.assertIn('target/$SIM_TRIPLE/debug/Nightjar.app', verify_text)
         self.assertIn('io.github.ramazankara.nightjar.ios', verify_text)
         self.assertIn('$RUNNER_TEMP/ios-artifacts/ios-simulator-launch.png', verify_text)
+        # iOS has to load the widget from its extension, or the run fails before the screenshot.
+        self.assertIn('widget=io.github.ramazankara.nightjar.ios.widget\n', verify_text)
+        self.assertIn('CONTAINS \\"$widget] Found:\\" AND eventMessage CONTAINS \\"NightjarQuickPlay\\"', verify_text)
+        refusal = verify_text.split('if [ "$found" -ne 1 ]; then\n', 1)[1].split('\nfi\n', 1)[0]
+        self.assertTrue(refusal.endswith('\n  exit 1'), refusal)
+        self.assertLess(verify_text.index('if [ "$found" -ne 1 ]'), verify_text.index('ios-simulator-launch.png'))
 
         for wf_path, workdir in (('.github/workflows/nightjar-ios.yml', 'client/protocol'),
                                  ('client/.github/workflows/ios.yml', 'protocol')):
