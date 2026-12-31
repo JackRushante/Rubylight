@@ -148,13 +148,13 @@ jobs:
         run: |
           cd client/protocol
           cargo clippy -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-desktop-usb -p nightjar-core -p rubylight-traverse --all-targets --keep-going --locked -- -D warnings
-      # The interface's own tests run on Linux. Also after a Clippy finding: one run shows both.
+      # The interface's tests too: its settings list other rows on Windows. Also after a Clippy finding: one run shows both.
       - name: Test the Windows app
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: |
           cd client/protocol
           tests() {
-            cargo nextest run --config profile.dev.package.nightjar-desktop-ui.opt-level=1 --config-file ../../.config/nextest.toml --profile ci -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-media -p nightjar-desktop-usb --locked "$@"
+            cargo nextest run --config profile.dev.package.nightjar-desktop-ui.opt-level=1 --config-file ../../.config/nextest.toml --profile ci -p nightjar-desktop -p nightjar-desktop-config -p nightjar-desktop-ui -p nightjar-desktop-media -p nightjar-desktop-usb --locked "$@"
           }
           tests --no-run || echo "::notice::the tests do not build"
           # rust-cache reads this at the end of the job: a failed test may keep the compiled

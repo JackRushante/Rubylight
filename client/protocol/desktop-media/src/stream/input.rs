@@ -694,7 +694,7 @@ impl Streaming {
                             let map = self.pointer_map(window, renderer);
                             self.text_field.mouse(kind, b.which, b.x, b.y, &map);
                             if b.down
-                                && text_field::request(true, &self.plan.info.capabilities)
+                                && text_field::request(true, false, &self.plan.info.capabilities)
                                     .field_rect
                             {
                                 // The picture can pan under a stationary pointer.
@@ -1404,6 +1404,15 @@ impl Streaming {
         if remote_key(cfg!(target_os = "tvos"), k.which) {
             if k.down && !k.repeat && k.scancode == SDL_SCANCODE_PAUSE {
                 self.toggle_menu(window, pads);
+            } else if self.text_field.active() {
+                // What tvOS's keyboard types also comes as this keyboard's keys.
+                match text_field::typed(k.scancode, k.down, k.raw) {
+                    text_field::Typed::Key(key) if self.captured && self.focused => {
+                        self.send_pc_keys(&[(key, true, 0, 0), (key, false, 0, 0)]);
+                    }
+                    text_field::Typed::Close => self.text_field.put_away(),
+                    _ => {}
+                }
             }
             return;
         }
