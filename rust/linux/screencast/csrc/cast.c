@@ -284,9 +284,18 @@ static void hold_until(struct rl_cast *c, uint64_t ns)
 	struct timespec at = { (time_t)(ns / SPA_NSEC_PER_SEC), (long)(ns % SPA_NSEC_PER_SEC) };
 	pw_loop_update_timer(pw_thread_loop_get_loop(c->loop), c->release, &at, NULL, true);
 }
+// Gives the buffer of a picture back. One that came with only a pointer has nothing to release.
+static void give_back(struct rl_cast *c, struct pw_buffer *buffer)
+{
+#ifdef RL_TIMELINE
+	struct memory *m = buffer->user_data;
+	if (!release_timeline(&m->sync, buffer->buffer)) fail(c, -EIO, "could not return a GPU buffer to the compositor");
+#endif
+	pw_stream_queue_buffer(c->stream, buffer);
+}
 static void show(struct rl_cast *c, struct pw_buffer *buffer)
 {
-	if (c->newest) pw_stream_queue_buffer(c->stream, c->newest);
+	if (c->newest) give_back(c, c->newest);
 	c->newest = buffer;
 }
 static void nothing_followed(void *data, uint64_t expirations)
@@ -312,12 +321,16 @@ static void process(void *data)
 			c->moved = true;
 			if (c->sent) got = true;
 		}
-		if (!shows(buffer) || (c->skip_unchanged && c->complete && unchanged(buffer))) {
+		if (!shows(buffer)) {
 			pw_stream_queue_buffer(c->stream, buffer);
 			continue;
 		}
+		if (c->skip_unchanged && c->complete && unchanged(buffer)) {
+			give_back(c, buffer);
+			continue;
+		}
 		c->complete = true;
-		if (c->held) pw_stream_queue_buffer(c->stream, c->held);
+		if (c->held) give_back(c, c->held);
 		c->held = NULL;
 		uint64_t at = drawn_at(buffer), until;
 		if (c->skip_unchanged && at && all_drawn(c, buffer) && rl_early(&c->early, at, &until)) {
@@ -651,7 +664,7 @@ int rl_cast_take(struct rl_cast *c, struct rl_cast_picture *out, struct rl_curso
 		out->bytes_length = usable ? stride * out->height : 0;
 	}
 	if (!usable) {
-		pw_stream_queue_buffer(c->stream, buffer);
+		give_back(c, buffer);
 		pw_thread_loop_unlock(c->loop);
 		return 0;
 	}
@@ -678,13 +691,7 @@ void rl_cast_release(struct rl_cast *c, struct rl_cast_picture *p)
 	if (c) {
 		pw_thread_loop_lock(c->loop);
 		// The stream may have dropped the buffer meanwhile; then only this picture owns the memory.
-		if (atomic_load(&p->memory->owners) > 1) {
-#ifdef RL_TIMELINE
-			if (!release_timeline(&p->memory->sync, p->buffer->buffer))
-				fail(c, -EIO, "could not return a GPU buffer to the compositor");
-#endif
-			pw_stream_queue_buffer(c->stream, p->buffer);
-		}
+		if (atomic_load(&p->memory->owners) > 1) give_back(c, p->buffer);
 		pw_thread_loop_unlock(c->loop);
 	}
 	disown(p->memory);

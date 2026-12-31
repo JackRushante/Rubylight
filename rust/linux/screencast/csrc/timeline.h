@@ -4,7 +4,13 @@
 #ifndef RL_TIMELINE_H
 #define RL_TIMELINE_H
 #include <xf86drm.h>
+#include <stdbool.h>
 #include <time.h>
+
+/* A producer that marks a release as unscheduled can take back a buffer nobody read. KWin never
+ * sets the mark, and does not draw into a buffer again whose release point stays open: after three
+ * such pictures its cast stood still. */
+bool rl_cast_signals(bool read, bool unscheduled) { return read || !unscheduled; }
 
 #if defined(SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE) && defined(DRM_CAP_SYNCOBJ_TIMELINE)
 #define RL_TIMELINE
@@ -59,14 +65,16 @@ static int wait_timeline(struct timeline *t)
 	t->read = true;
 	return 1;
 }
-/* Skipped buffers keep UNSCHEDULED_RELEASE. For a held buffer, tell the producer
- * about a release only once the last reader is done and the point is signalled. */
+/* Nobody reads the buffer any more. */
 static bool release_timeline(struct timeline *t, struct spa_buffer *b)
 {
-	if (!t->read) return true;
-	struct spa_meta_sync_timeline *meta = points(b);
+	const bool read = t->read;
 	t->read = false;
-	if (!meta || drmSyncobjTimelineSignal(t->drm, &t->release, &meta->release_point, 1)) return false;
+	if (t->drm < 0) return true;
+	struct spa_meta_sync_timeline *meta = points(b);
+	if (!meta) return !read;
+	if (!rl_cast_signals(read, meta->flags & SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE)) return true;
+	if (drmSyncobjTimelineSignal(t->drm, &t->release, &meta->release_point, 1)) return false;
 	meta->flags &= ~SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE;
 	return true;
 }

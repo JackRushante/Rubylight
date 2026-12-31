@@ -393,8 +393,7 @@ impl Frame {
             })
         })
     }
-    /// Wait once per dequeue, on the reader. A skipped picture retains
-    /// UNSCHEDULED_RELEASE. It never has a reader to signal a release for.
+    /// Wait once per dequeue, on the reader. A skipped picture has none, and goes back at once.
     pub fn wait_drawn(&self) -> Result<(), Error> {
         self.data.drawn.get_or_init(|| self.acquire()).clone()
     }
@@ -482,4 +481,17 @@ fn the_cursor_can_be_first_to_read_a_replaced_picture_and_only_waits_once() {
     fence.read_exact(&mut [0]).unwrap();
     assert!(!wait(cursor.dmabuf().unwrap().next().unwrap().0, 0));
     cursor.wait_drawn().unwrap();
+}
+
+#[test]
+fn a_picture_nobody_read_goes_back_with_its_release_unless_the_producer_waits_for_none() {
+    unsafe extern "C" {
+        fn rl_cast_signals(read: bool, unscheduled: bool) -> bool;
+    }
+    // SAFETY: plain values.
+    let signals = |read, unscheduled| unsafe { rl_cast_signals(read, unscheduled) };
+    // KWin sets no mark and draws again only into a released buffer.
+    assert!(signals(false, false));
+    assert!(signals(true, false) && signals(true, true));
+    assert!(!signals(false, true));
 }
