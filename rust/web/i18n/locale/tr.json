@@ -5664,7 +5664,7 @@
 "This device's Work grant does not allow that peripheral class.": "Bu cihazın İş izinleri bu çevre birimi türünü kapsamıyor.",
 "This device's bitrate limit was changed after the tip. It stays as it is now.": "Bu cihazın bit hızı sınırı ipucundan sonra değiştirildi. Şimdiki hâliyle kalıyor.",
 "This device's microphone is not played while {value}'s is; it plays once that one stops.": "{value} cihazının mikrofonu çalınırken bu cihazınki çalınmaz; o durunca çalınır.",
-"This display can't send HDR from a Mac, so this stream uses 10-bit SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "Bu ekran Mac’ten HDR gönderemiyor, bu yüzden yayın 10 bit SDR kullanıyor. HDR için macOS 15 veya üzeri bir Mac’te fiziksel bir HDR ekran seçin.",
+"This display can't send HDR from a Mac, so this stream uses SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "Bu ekran Mac’ten HDR gönderemiyor, bu yüzden yayın SDR kullanıyor. HDR için macOS 15 veya üzeri bir Mac’te fiziksel bir HDR ekran seçin.",
 "This feature targets Windows 10 and 11.": "Bu özellik Windows 10 ve 11 içindir.",
 "This file can’t be restored.": "Bu dosya geri yüklenemez.",
 "This folder can’t run the co-op helper": "Bu klasör co-op yardımcısını çalıştıramıyor",

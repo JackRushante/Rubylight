@@ -5664,7 +5664,7 @@
 "This device's Work grant does not allow that peripheral class.": "Разрешение «Работа» этого устройства не допускает этот класс устройств.",
 "This device's bitrate limit was changed after the tip. It stays as it is now.": "Ограничение битрейта этого устройства изменили после совета. Оно останется таким, как сейчас.",
 "This device's microphone is not played while {value}'s is; it plays once that one stops.": "Микрофон этого устройства не слышен, пока работает микрофон устройства {value}; он включится, когда тот остановится.",
-"This display can't send HDR from a Mac, so this stream uses 10-bit SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "Этот дисплей не может передавать HDR с Mac, поэтому трансляция идёт в 10-битном SDR. Для HDR выберите физический HDR-дисплей на Mac с macOS 15 или новее.",
+"This display can't send HDR from a Mac, so this stream uses SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "Этот дисплей не может передавать HDR с Mac, поэтому трансляция идёт в SDR. Для HDR выберите физический HDR-дисплей на Mac с macOS 15 или новее.",
 "This feature targets Windows 10 and 11.": "Эта функция рассчитана на Windows 10 и 11.",
 "This file can’t be restored.": "Этот файл нельзя восстановить.",
 "This folder can’t run the co-op helper": "Из этой папки помощник кооператива не запускается",

@@ -5664,7 +5664,7 @@
 "This device's Work grant does not allow that peripheral class.": "A permissão de Trabalho deste dispositivo não permite esse tipo de periférico.",
 "This device's bitrate limit was changed after the tip. It stays as it is now.": "O limite de taxa de bits deste dispositivo mudou depois da dica. Ele fica como está agora.",
 "This device's microphone is not played while {value}'s is; it plays once that one stops.": "O microfone deste dispositivo não toca enquanto o de {value} estiver ativo; ele toca quando o outro parar.",
-"This display can't send HDR from a Mac, so this stream uses 10-bit SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "Esta tela não consegue enviar HDR de um Mac, então a transmissão usa SDR de 10 bits. Para ter HDR, escolha uma tela HDR física em um Mac com macOS 15 ou posterior.",
+"This display can't send HDR from a Mac, so this stream uses SDR. For HDR, choose a physical HDR display on a Mac with macOS 15 or later.": "Esta tela não consegue enviar HDR de um Mac, então a transmissão usa SDR. Para ter HDR, escolha uma tela HDR física em um Mac com macOS 15 ou posterior.",
 "This feature targets Windows 10 and 11.": "Este recurso é destinado ao Windows 10 e 11.",
 "This file can’t be restored.": "Este arquivo não pode ser restaurado.",
 "This folder can’t run the co-op helper": "Esta pasta não consegue executar o assistente co-op",
