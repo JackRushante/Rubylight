@@ -10,7 +10,9 @@ use super::*;
 use butterpollo_win_graphics::capture::{TEN_BIT_WARNING, TenBitCheck, ahead};
 use refused_wgc::{RefusedWgc, opens_with_wgc};
 use single_flight::{IN_FLIGHT_CAPTURES, SingleFlight, acquire_single_flight};
-use stall::{PHYSICAL_WGC_DUPLICATION_WARNING, PhysicalWgcRecovery, PhysicalWgcStall};
+use stall::{
+    PHYSICAL_WGC_DUPLICATION_WARNING, PhysicalWgcRecovery, PhysicalWgcStall, QuietAfterChange,
+};
 pub(super) use state::{CaptureKey, CursorPolicy};
 use state::{ClaimGridTracker, CursorPolicyTracker, Targets};
 
@@ -688,6 +690,7 @@ impl Media {
                 let mut amd_fallback_warning: Option<(String, String)> = None;
                 let mut fullscreen_exited_since: Option<Instant> = None;
                 let mut stall = PhysicalWgcStall::default();
+                let mut quiet = QuietAfterChange::default();
                 let mut origin = 0u64;
                 while !worker_stop.load(Ordering::Acquire) {
                     apply_cursor_policy(
@@ -925,6 +928,7 @@ impl Media {
                             );
                             *worker_backend.lock().unwrap() = capture.backend();
                             last_frame = Instant::now();
+                            quiet.changed(last_frame);
                             target_rev = reopened_rev;
                             let _ = target_watch.refresh(&worker_targets);
                         } else {
@@ -1121,8 +1125,14 @@ impl Media {
                                     continue;
                                 }
                             }
-                            let (diag, stall_recovery) =
+                            let (diag, mut stall_recovery) =
                                 stall.on_empty_poll(idle, display, current_backend, automatic);
+                            let quiet_again = stall_recovery == PhysicalWgcRecovery::None
+                                && display
+                                && quiet.open_again(idle, current_backend, now);
+                            if quiet_again {
+                                stall_recovery = PhysicalWgcRecovery::ReopenWgc;
+                            }
                             if let Some(diag) = diag {
                                 tracing::info!(
                                     output = %target.0,
@@ -1138,6 +1148,14 @@ impl Media {
                             }
                             if stall_recovery != PhysicalWgcRecovery::None {
                                 let chosen = match stall_recovery {
+                                    _ if quiet_again => {
+                                        tracing::info!(
+                                            output = %target.0,
+                                            idle_ms = idle.as_millis() as u64,
+                                            "no picture since the capture opened again after a display change; opening it once more"
+                                        );
+                                        kind.as_str()
+                                    }
                                     PhysicalWgcRecovery::ReopenWgc => {
                                         tracing::warn!(
                                             output = %target.0,
@@ -1405,6 +1423,7 @@ impl Media {
                             );
                             *worker_backend.lock().unwrap() = capture.backend();
                             last_frame = Instant::now();
+                            quiet.changed(last_frame);
                         }
                     }
                 }
