@@ -816,7 +816,7 @@ static int ioctl_configure(void *context, void *arg, struct rvd_fds *fds)
 		hotplug = true;
 	}
 	if (hotplug)
-		rvd_hotplug(slot);
+		rvd_changed(slot);
 	return 0;
 }
 

@@ -156,7 +156,10 @@ struct rvd_list {
 	__aligned_u64 reserved[2];
 };
 
-/* Change a live display. One hotplug event follows, however many fields. */
+/*
+ * Change a live display. One hotplug event follows, however many fields. Changes
+ * within 10 ms of the last event share one after them.
+ */
 struct rvd_configure {
 	__u32 mask;
 #define RVD_CONFIGURE_MODES	(1U << 0)

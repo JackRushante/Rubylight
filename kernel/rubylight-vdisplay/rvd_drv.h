@@ -230,7 +230,7 @@ struct rvd_slot {
 	struct drm_crtc crtc;
 	struct drm_encoder encoder;
 	struct drm_connector connector;
-	struct work_struct replug;
+	struct delayed_work replug;
 
 	spinlock_t lock;
 	struct rvd_display *display;
@@ -244,6 +244,7 @@ struct rvd_slot {
 	bool probed;		/* the compositor saw the current display */
 	u32 last_config;	/* hash of what it could read */
 	bool hide;		/* report one disconnect before the display */
+	u64 changed_ns;		/* when a change of the display was last reported */
 	kuid_t last_uid;
 	u8 last_identity[RVD_IDENTITY_LEN];
 
@@ -388,6 +389,7 @@ int rvd_kms_init(struct rvd_device *rvd);
 void rvd_kms_fini(struct rvd_device *rvd);
 void rvd_kms_forget(struct rvd_device *rvd);
 void rvd_hotplug(struct rvd_slot *slot);
+void rvd_changed(struct rvd_slot *slot);
 int rvd_mode_timings(const struct rvd_mode *mode, struct drm_display_mode *out);
 bool rvd_flip_vblank(struct rvd_slot *slot, u32 count);
 
