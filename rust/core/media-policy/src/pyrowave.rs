@@ -439,24 +439,21 @@ const STEADY_MAX_INTERVAL: Duration = Duration::from_micros(16_667);
 const STEADY_WINDOW: usize = 4;
 /// Maximum multiplier over `nominal` for steady slower-cadence scaling.
 const STEADY_MAX_MULTIPLIER: u32 = 4;
-/// Repeats in a row after which the picture counts as still.
-const STILL_REPEATS: u32 = 4;
+/// How many new pictures in a row without a repeat make a source a running one again.
+const QUIET_PICTURES: u32 = 32;
+/// Stream periods the link may be behind once a quiet desktop's new picture is sent.
+const MAX_BEHIND: u32 = 3;
 
 /// The time each frame's budget pays for: the gap since the previous encode.
-/// A new picture right after a repeat of the old one would get only that short
-/// gap, a blurred frame; it gets at least the time since the previous new
-/// picture, up to the active cap. Critical FEC keeps isolated pauses and
-/// repeats within one stream period (`stable`), while a steady slower source
-/// (such as 24–60 fps video on a 120–240 Hz stream) may scale up to the minimum
-/// of its recent fresh gaps, bounded by `4 × nominal` and `1/60 s`.
-///
-/// A repeat gets the same cap as the new pictures around it: with a smaller one
-/// a desktop where only a caret blinks alternated between two qualities of the
-/// same text, and its coloured edges flickered. A picture that has been still for
-/// `STILL_REPEATS` repeats gets the largest cap, so text that stopped scrolling
-/// does not stay at a moving picture's quality. Only repeats do: the first new
-/// picture after a pause is still no larger burst. Neither pays for more than
-/// the time since the previous encode.
+/// PyroWave codes every picture on its own, so the same text looks different at
+/// every budget. While the stream repeats a quiet desktop between its changes,
+/// each picture therefore gets one stream period, new or repeated, even one that
+/// comes right after another: the link catches up in the next pause. Only when it
+/// would be more than `MAX_BEHIND` periods behind does a new picture get less.
+/// A running source, which is not repeated, never puts the link behind: critical
+/// FEC keeps isolated pauses within one stream period (`stable`), while a steady
+/// slower one (such as 24–60 fps video on a 120–240 Hz stream) may scale up to
+/// the minimum of its recent fresh gaps, bounded by `4 × nominal` and `1/60 s`.
 pub struct Interval {
     nominal: Duration,
     stable: bool,
@@ -465,8 +462,10 @@ pub struct Interval {
     fresh_gaps: [Duration; STEADY_WINDOW],
     fresh_count: usize,
     fresh_cursor: usize,
-    repeat_budget: Duration,
-    repeats: u32,
+    /// New pictures without a repeat still to come before the source counts as running.
+    quiet: u32,
+    /// How far the link was behind right after the previous picture.
+    behind: Duration,
 }
 impl Interval {
     pub fn new(nominal: Duration, stable: bool) -> Self {
@@ -478,8 +477,8 @@ impl Interval {
             fresh_gaps: [nominal; STEADY_WINDOW],
             fresh_count: 0,
             fresh_cursor: 0,
-            repeat_budget: Duration::ZERO,
-            repeats: 0,
+            quiet: 0,
+            behind: Duration::ZERO,
         }
     }
     pub fn next(&mut self, now: Instant, repeat: bool) -> Duration {
@@ -487,9 +486,9 @@ impl Interval {
         let since =
             |at: Option<Instant>| at.map_or(nominal, |at| now.saturating_duration_since(at));
         let mut interval = since(self.previous.replace(now));
+        let behind = self.behind.saturating_sub(interval);
         let cap = if !repeat {
-            let spent_repeats = std::mem::take(&mut self.repeat_budget);
-            self.repeats = 0;
+            self.quiet = self.quiet.saturating_sub(1);
             let fresh_gap = self
                 .fresh
                 .replace(now)
@@ -500,33 +499,27 @@ impl Interval {
                 self.fresh_count = (self.fresh_count + 1).min(STEADY_WINDOW);
             }
             let steady_cap = self.steady_cap();
-            let fresh_interval = match (fresh_gap, self.stable) {
-                (Some(gap), true) => gap.saturating_sub(spent_repeats),
-                (Some(gap), false) => gap,
-                (None, _) => nominal,
+            let fresh_interval = if self.stable && self.quiet > 0 {
+                (nominal * MAX_BEHIND).saturating_sub(behind)
+            } else {
+                fresh_gap.unwrap_or(nominal)
             };
             interval = interval.max(fresh_interval.min(steady_cap));
             steady_cap
         } else {
-            self.repeats = self.repeats.saturating_add(1);
-            if self.repeats >= STILL_REPEATS {
-                self.largest_cap()
-            } else {
-                self.steady_cap()
-            }
+            self.quiet = QUIET_PICTURES;
+            nominal
         };
         let out = if self.stable {
             interval.min(cap)
         } else {
             interval
         };
-        if repeat && self.stable && self.fresh.is_some() {
-            self.repeat_budget = self.repeat_budget.saturating_add(out);
-        }
+        self.behind = behind + out;
         out
     }
     fn steady_cap(&self) -> Duration {
-        if !self.stable || self.fresh_count < STEADY_WINDOW {
+        if !self.stable || self.quiet > 0 || self.fresh_count < STEADY_WINDOW {
             return self.nominal;
         }
         let min_gap = self
@@ -535,13 +528,12 @@ impl Interval {
             .copied()
             .min()
             .unwrap_or(self.nominal);
-        min_gap.clamp(self.nominal, self.largest_cap())
-    }
-    fn largest_cap(&self) -> Duration {
-        self.nominal
+        let limit = self
+            .nominal
             .saturating_mul(STEADY_MAX_MULTIPLIER)
             .min(STEADY_MAX_INTERVAL)
-            .max(self.nominal)
+            .max(self.nominal);
+        min_gap.clamp(self.nominal, limit)
     }
 }
 pub fn container(bitstream: &[u8], packets: &[(usize, usize)]) -> Result<Vec<u8>> {
