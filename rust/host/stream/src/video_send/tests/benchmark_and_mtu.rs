@@ -299,7 +299,8 @@ fn a_tunnelled_peers_packet_size_is_capped_to_fit_the_outer_wire() {
 }
 
 /// A device on the PC's built-in Tailscale: a packet and its IPv6 and UDP headers fit the 1280
-/// bytes of a tailnet, whichever address the host sees it at.
+/// bytes of a tailnet. On a host that listens on one address its launch has the same address, and
+/// a tunnel's peer there keeps its own size, whether or not such a device streams.
 #[test]
 fn a_tailnet_devices_packets_fit_its_smaller_mtu() {
     use super::super::tunnel_capped_packet_size;
@@ -312,12 +313,13 @@ fn a_tailnet_devices_packets_fit_its_smaller_mtu() {
         assert_eq!(tunnel_capped_packet_size(1024, true, peer), 1024);
     };
     fits("127.78.1.2".parse().unwrap());
-    // On a host that listens on one address, while a device's socket is open.
     let bind = std::net::Ipv4Addr::new(192, 0, 2, 77);
+    let tunnel = rubylight_traverse::peers::register((bind, 50011).into(), "phone");
+    let before = tunnel_capped_packet_size(1392, true, bind.into());
     media_source(bind.into(), 0x7f4e_0102, 50012);
-    fits(bind.into());
+    assert_eq!(tunnel_capped_packet_size(1392, true, bind.into()), before);
     media_source(bind.into(), 0, 50012);
-    assert_eq!(tunnel_capped_packet_size(1392, true, bind.into()), 1392);
+    drop(tunnel);
 }
 
 #[test]
