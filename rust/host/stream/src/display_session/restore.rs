@@ -227,9 +227,9 @@ impl Prepared {
             .as_ref()
             .and_then(|arrangement| arrangement.switched_back_on().ok());
         if let Some((on, _)) = on {
-            let kept = self.machine.layout_watch.keep_on(&on);
+            self.machine.layout_watch.keep_on(&on);
             tracing::warn!(
-                monitors_left_on = kept.len(),
+                monitors_left_on = on.len(),
                 "something keeps switching the stream's display off; leaving the monitors as they are and only switching the display on again"
             );
         }
@@ -281,7 +281,9 @@ impl Prepared {
     }
 
     /// One go at putting the layout back. Windows recalls a mode with a layout, so the stream's
-    /// comes after it; a layout it refused is tried again shortly.
+    /// comes after it; a layout it refused is tried again shortly. The capture opens again, as
+    /// after a recovery: Windows Graphics Capture can stay silent once its display was moved and
+    /// made the primary one, and the picture stood still until the next drop.
     #[cfg(any(windows, test))]
     pub(super) fn place_again(
         &mut self,
@@ -293,6 +295,7 @@ impl Prepared {
             Ok(()) => {
                 self.machine.recovery.leave_alone = false;
                 apply_mode(self);
+                self.revision = self.revision.wrapping_add(1);
             }
             Err(error) => {
                 let retry = self.machine.display_drops.refused(now);

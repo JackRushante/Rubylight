@@ -481,12 +481,14 @@ fn a_layout_put_back_after_drops_sets_the_mode_and_a_refused_one_is_tried_again(
     assert!(prepared.machine.recovery.leave_alone);
     let due = start + Duration::from_secs(2) + DropWatch::PLACE_AFTER;
     assert!(prepared.machine.display_drops.place_due(due, true));
+    let captured = prepared.capture_target();
     prepared.place_again(
         due,
         |_| anyhow::bail!("refused"),
         |_| panic!("the mode has no layout to follow"),
     );
     assert!(prepared.machine.recovery.leave_alone);
+    assert_eq!(prepared.capture_target(), captured);
     let drops = &mut prepared.machine.display_drops;
     assert!(!drops.place_due(due + Duration::from_secs(1), true));
     let retry = due + DropWatch::RETRY;
@@ -494,6 +496,8 @@ fn a_layout_put_back_after_drops_sets_the_mode_and_a_refused_one_is_tried_again(
     let mut applied = false;
     prepared.place_again(retry, |_| Ok(()), |_| applied = true);
     assert!(applied);
+    // The display was moved: the capture opens again, or its picture can stand still.
+    assert_ne!(prepared.capture_target(), captured);
     // The layout is back: a later recovery without a drop does all of it.
     assert!(!prepared.machine.recovery.leave_alone);
     assert!(!prepared.machine.display_drops.placing());
