@@ -44,6 +44,7 @@ CANDIDATE = re.compile(r'v\d+\.\d+\.\d+-rc\.\d+')
 VERSIONED = ('Cargo.toml', 'Cargo.lock', 'rust/web/package.json', 'rust/web/package-lock.json')
 # What the host is made of: rust-windows.yml's paths and the Mac app, less what only tests or releases it.
 SOURCES = ('rust/**', 'client/protocol/**', 'packaging/linux/**', 'packaging/debian/**', 'packaging/macos/**',
+           'packaging/dkms/**', 'kernel/rubylight-vdisplay/**',
            'client/app/src/main/jni/pyrowave-renderer/prebuilt/include/**', 'Cargo.*', 'rust-toolchain.toml', '.cargo/**',
            'third-party/**')
 NOT_SOURCES = ('rust/**/*.md', 'rust/release/**', 'rust/tests/**', 'client/protocol/**/*.md', 'client/protocol/build-android.sh',

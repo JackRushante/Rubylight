@@ -1088,6 +1088,13 @@ class Signing(unittest.TestCase):
                                                   'sha256sum * > SHA256SUMS-linux)', 'mv linux/* out/', 'gh release create')]
         self.assertEqual(steps, sorted(steps))
         self.assertIn('/releases/download/$tag/SHA256SUMS-linux"', install)
+        # The virtual display driver's package has a version of its own, and an RC keeps its name.
+        driver = 'rubylight-vdisplay-dkms_'
+        self.assertIn(f'-t "$out/{driver}$version-${{release}}_all.deb"', read('packaging/dkms/package-deb.sh'))
+        self.assertIn('packaging/dkms/package-deb.sh "$work/nfpm" "$out"\n', package)
+        for text in (publish, read('.github/workflows/beta.yml')):
+            self.assertLess(text.index(f'test -s linux/{driver}*_all.deb'), text.index('sha256sum * > SHA256SUMS-linux)'))
+        self.assertLess(jobs['rc'].index(f'linux/{driver}*_all.deb out/'), jobs['rc'].index('for file in linux/*'))
         # A host takes no release candidate for a release: its files have other names.
         self.assertIn('"out/rubylight-rc-$VERSION-linux-x86_64.${file#*-linux-x86_64.}"', jobs['rc'])
 
