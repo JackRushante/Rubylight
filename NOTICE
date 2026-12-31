@@ -1334,6 +1334,13 @@ These components ship with their license texts beside them:
     (https://github.com/JetBrains/JetBrainsMono).
   - plugin_pixel, Pixelify Sans © 2021 The Pixelify Sans Project Authors
     (https://github.com/eifetx/Pixelify-Sans).
+- The fonts egui draws with, embedded unchanged in Nightjar for Windows, Linux, macOS, iPhone,
+  iPad, Apple TV and LG TVs through the crate epaint_default_fonts (https://github.com/emilk/egui):
+  - Hack © 2018 Source Foundry Authors (MIT) and © 2003 Bitstream, Inc. (Bitstream Vera License);
+  - Noto Emoji © 2013 Google Inc. (SIL Open Font License 1.1);
+  - Ubuntu Light © 2011 Canonical Ltd. (Ubuntu Font Licence 1.0);
+  - five signs of emoji-icon-font © 2014 John Slegers (MIT).
+  Their texts are in client/protocol/desktop/assets/EguiFonts-LICENSES.txt, which the packages carry.
 - Figtree font (SIL Open Font License 1.1, Copyright 2022 The Figtree Project Authors,
   https://github.com/erikdkennedy/figtree), in Nightjar and in the Rubylight host:
   - Nightjar's Android, desktop and website copies: text in
