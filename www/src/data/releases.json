@@ -1,6 +1,72 @@
 {
-  "checked": "2026-12-30T03:14:07Z",
+  "checked": "2026-12-31T00:10:59Z",
   "rubylight": [
+    {
+      "tag": "v8.3.0",
+      "date": "2026-12-31T00:07:00Z",
+      "files": [
+        {
+          "name": "rubylight-8.3.0-linux-x86_64.deb",
+          "size": 59866524
+        },
+        {
+          "name": "rubylight-8.3.0-linux-x86_64.pkg.tar.zst",
+          "size": 57560296
+        },
+        {
+          "name": "rubylight-8.3.0-linux-x86_64.rpm",
+          "size": 61331414
+        },
+        {
+          "name": "rubylight-8.3.0-macos-arm64.dmg",
+          "size": 21604406
+        },
+        {
+          "name": "rubylight-8.3.0-macos-arm64.dmg.sha256",
+          "size": 98
+        },
+        {
+          "name": "rubylight-8.3.0-windows-x64.zip",
+          "size": 88472017
+        },
+        {
+          "name": "rubylight-decky.zip",
+          "size": 105411
+        },
+        {
+          "name": "rubylight-gamescope-8.3.0-arch20261227.0.654923-x86_64.pkg.tar.zst",
+          "size": 1962634
+        },
+        {
+          "name": "rubylight-gamescope-8.3.0-debian13-x86_64.deb",
+          "size": 2804340
+        },
+        {
+          "name": "rubylight-gamescope-8.3.0-fedora45-x86_64.rpm",
+          "size": 2013508
+        },
+        {
+          "name": "rubylight-gamescope-8.3.0-opensuse-tumbleweed20261229-x86_64.rpm",
+          "size": 2023594
+        },
+        {
+          "name": "rubylight-gamescope-8.3.0-ubuntu24.04-x86_64.deb",
+          "size": 2765318
+        },
+        {
+          "name": "rubylight-network-sdk-sources.tar.gz",
+          "size": 10251038
+        },
+        {
+          "name": "rubylight-nvidia-component-8.3.0.zip",
+          "size": 16973730
+        },
+        {
+          "name": "rubylight-setup-8.3.0.exe",
+          "size": 90527120
+        }
+      ]
+    },
     {
       "tag": "v8.2.1",
       "date": "2026-12-30T02:56:33Z",
@@ -262,39 +328,115 @@
           "size": 73168224
         }
       ]
-    },
-    {
-      "tag": "v8.1.4",
-      "date": "2026-12-25T19:00:49Z",
-      "files": [
-        {
-          "name": "rubylight-8.1.4-linux-x86_64.deb",
-          "size": 40434556
-        },
-        {
-          "name": "rubylight-8.1.4-linux-x86_64.pkg.tar.zst",
-          "size": 38092948
-        },
-        {
-          "name": "rubylight-8.1.4-linux-x86_64.rpm",
-          "size": 41608005
-        },
-        {
-          "name": "rubylight-8.1.4-windows-x64.zip",
-          "size": 70978635
-        },
-        {
-          "name": "rubylight-nvidia-component-8.1.4.zip",
-          "size": 16973728
-        },
-        {
-          "name": "rubylight-setup-8.1.4.exe",
-          "size": 73019912
-        }
-      ]
     }
   ],
   "nightjar": [
+    {
+      "tag": "v8.3.0",
+      "date": "2026-12-30T23:51:44Z",
+      "files": [
+        {
+          "name": "com.butterpollo.nightjar.manifest.json",
+          "size": 573
+        },
+        {
+          "name": "com.butterpollo.nightjar_8.3.0_arm.ipk",
+          "size": 27084396
+        },
+        {
+          "name": "nightjar-8.3.0.apk",
+          "size": 77898299
+        },
+        {
+          "name": "nightjar-decky.zip",
+          "size": 151508
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-aarch64.AppImage",
+          "size": 45992456
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-aarch64.flatpak",
+          "size": 32340664
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-linux-aarch64.deb",
+          "size": 49516714
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-linux-aarch64.rpm",
+          "size": 50508912
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-linux-aarch64.tar.gz",
+          "size": 48764105
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-linux-x86_64.deb",
+          "size": 53475172
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-linux-x86_64.rpm",
+          "size": 54823705
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-linux-x86_64.tar.gz",
+          "size": 53044388
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-macos-universal.dmg",
+          "size": 84137753
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-windows-arm64-setup.exe",
+          "size": 33491488
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-windows-arm64.zip",
+          "size": 49170102
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-windows-x86_64-setup.exe",
+          "size": 38048336
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-windows-x86_64.zip",
+          "size": 55077681
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-x86_64.AppImage",
+          "size": 49904120
+        },
+        {
+          "name": "nightjar-desktop-8.3.0-x86_64.flatpak",
+          "size": 36623128
+        },
+        {
+          "name": "nightjar-ios-8.3.0-arm64.ipa",
+          "size": 37087327
+        },
+        {
+          "name": "nightjar-network-sdk-sources.tar.gz",
+          "size": 10251038
+        },
+        {
+          "name": "nightjar-source.json",
+          "size": 1738
+        },
+        {
+          "name": "nightjar-tvos-8.3.0-arm64.ipa",
+          "size": 37160857
+        },
+        {
+          "name": "nightjar.apk",
+          "size": 77898299
+        },
+        {
+          "name": "nightjar.flatpakref",
+          "size": 1823
+        }
+      ]
+    },
     {
       "tag": "v8.2.1",
       "date": "2026-12-30T02:55:20Z",
@@ -348,6 +490,10 @@
           "size": 51018089
         },
         {
+          "name": "nightjar-desktop-8.2.1-macos-universal.dmg",
+          "size": 79475377
+        },
+        {
           "name": "nightjar-desktop-8.2.1-windows-arm64-setup.exe",
           "size": 32269736
         },
@@ -372,12 +518,20 @@
           "size": 35326384
         },
         {
+          "name": "nightjar-ios-8.2.1-arm64.ipa",
+          "size": 34680642
+        },
+        {
           "name": "nightjar-network-sdk-sources.tar.gz",
           "size": 10251038
         },
         {
           "name": "nightjar-source.json",
           "size": 1738
+        },
+        {
+          "name": "nightjar-tvos-8.2.1-arm64.ipa",
+          "size": 35543197
         },
         {
           "name": "nightjar.apk",
@@ -798,108 +952,6 @@
         {
           "name": "nightjar.apk",
           "size": 38377060
-        },
-        {
-          "name": "nightjar.flatpakref",
-          "size": 1823
-        }
-      ]
-    },
-    {
-      "tag": "v8.1.3",
-      "date": "2026-12-25T09:11:44Z",
-      "files": [
-        {
-          "name": "com.butterpollo.nightjar.manifest.json",
-          "size": 573
-        },
-        {
-          "name": "com.butterpollo.nightjar_8.1.3_arm.ipk",
-          "size": 13841666
-        },
-        {
-          "name": "nightjar-8.1.3.apk",
-          "size": 37569173
-        },
-        {
-          "name": "nightjar-decky.zip",
-          "size": 150251
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-aarch64.AppImage",
-          "size": 27425288
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-aarch64.flatpak",
-          "size": 17319936
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-linux-aarch64.deb",
-          "size": 29014510
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-linux-aarch64.rpm",
-          "size": 29628687
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-linux-aarch64.tar.gz",
-          "size": 28299026
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-linux-x86_64.deb",
-          "size": 31648596
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-linux-x86_64.rpm",
-          "size": 32566695
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-linux-x86_64.tar.gz",
-          "size": 31332959
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-macos-universal.dmg",
-          "size": 56777395
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-windows-arm64-setup.exe",
-          "size": 20394320
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-windows-arm64.zip",
-          "size": 29602902
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-windows-x86_64-setup.exe",
-          "size": 23634608
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-windows-x86_64.zip",
-          "size": 33607362
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-x86_64.AppImage",
-          "size": 29813240
-        },
-        {
-          "name": "nightjar-desktop-8.1.3-x86_64.flatpak",
-          "size": 19953232
-        },
-        {
-          "name": "nightjar-ios-8.1.3-arm64.ipa",
-          "size": 23748294
-        },
-        {
-          "name": "nightjar-source.json",
-          "size": 1738
-        },
-        {
-          "name": "nightjar-tvos-8.1.3-arm64.ipa",
-          "size": 24304210
-        },
-        {
-          "name": "nightjar.apk",
-          "size": 37569173
         },
         {
           "name": "nightjar.flatpakref",
