@@ -418,7 +418,8 @@ pub struct RecoveryState {
     /// Only a live virtual display's first successful layout can hide monitor
     /// returns. Remember it across scale/layout retries, never across resume.
     pub live_layout: bool,
-    /// Something keeps switching the display off: this recovery changes no monitor.
+    /// Something keeps switching the display off: this recovery changes no monitor, and neither
+    /// does one that follows without another drop.
     pub leave_alone: bool,
     due: Instant,
     mode: bool,
@@ -442,7 +443,6 @@ impl RecoveryState {
     pub fn start(&mut self, now: Instant) {
         self.pending = true;
         self.live_layout = false;
-        self.leave_alone = false;
         self.due = now;
         self.mode = true;
     }
@@ -699,14 +699,20 @@ impl DisplaySessionMachine {
         }
     }
 
-    /// The recovery that just began is for a display something switched off. `live`: a stream
-    /// showed it, so this is no resume; `arrived`: a monitor was plugged in.
-    pub fn note_drop(&mut self, live: bool, arrived: bool, now: Instant) {
+    /// The stream's display is on again, or its HDR and mode came back late. `live`: a stream
+    /// shows it, so this is no resume. `drop`: something had switched it off since the last
+    /// recovery, then whether a monitor was plugged in. Without one, what the last drop decided
+    /// goes on for as long as the monitors are left alone.
+    pub fn begin_display_recovery(&mut self, live: bool, drop: Option<bool>, now: Instant) {
+        self.begin_recovery(now);
+        self.recovery.live_layout = live;
         if !live {
-            self.display_drops.excuse(now, LayoutWatch::EXCUSE);
+            self.display_drops.excuse_return(now);
         }
-        self.recovery.leave_alone =
-            self.display_drops.dropped(now, arrived) == DropAction::LeaveAlone;
+        self.recovery.leave_alone = match drop {
+            Some(arrived) => self.display_drops.dropped(now, arrived) == DropAction::LeaveAlone,
+            None => live && self.recovery.leave_alone && self.display_drops.holding(),
+        };
     }
 
     /// Mark recovery complete once scale, layout, mode and HDR profile succeeded.

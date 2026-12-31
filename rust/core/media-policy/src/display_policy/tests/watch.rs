@@ -1024,6 +1024,11 @@ struct DropFake {
     off_since: Option<u64>,
     answers: usize,
     answer_at: Option<u64>,
+    /// How long after a layout the other program answers it.
+    answer_after: u64,
+    /// How many of the next layouts Windows refuses.
+    refuses: usize,
+    refused: Vec<u64>,
     layouts: Vec<u64>,
     switched_on: Vec<u64>,
     longest_off: u64,
@@ -1038,6 +1043,9 @@ impl DropFake {
             off_since: None,
             answers,
             answer_at: Some(1),
+            answer_after: 1,
+            refuses: 0,
+            refused: Vec::new(),
             layouts: Vec::new(),
             switched_on: Vec::new(),
             longest_off: 0,
@@ -1050,7 +1058,7 @@ impl DropFake {
 
     fn lay_out(&mut self, s: u64) {
         self.layouts.push(s);
-        self.answer_at = Some(s + 1);
+        self.answer_at = Some(s + self.answer_after);
     }
 
     fn run(&mut self, seconds: std::ops::Range<u64>) {
@@ -1074,7 +1082,13 @@ impl DropFake {
                 self.wait = wait;
             }
             if self.drops.place_due(now, self.off_since.is_none()) {
-                self.lay_out(s);
+                if self.refuses > 0 {
+                    self.refuses -= 1;
+                    self.refused.push(s);
+                    self.drops.refused(now);
+                } else {
+                    self.lay_out(s);
+                }
             }
         }
     }
@@ -1091,6 +1105,76 @@ fn a_display_dropped_after_every_layout_is_not_laid_out_forever() {
     assert!(*fake.switched_on.last().unwrap() < 120);
     // The capture shows the PC's main screen after 15 s without the display.
     assert!(fake.longest_off <= 6);
+}
+
+#[test]
+fn a_program_that_always_answers_gets_a_handful_of_layouts_an_hour() {
+    for after in 1..=25 {
+        let mut fake = DropFake::new(usize::MAX);
+        fake.answer_after = after;
+        fake.run(0..3600);
+        let limit = DropWatch::FREE + DropWatch::PLACEMENTS;
+        assert!(fake.layouts.len() <= limit, "{after} s: {:?}", fake.layouts);
+        assert!(fake.off_since.is_none());
+    }
+}
+
+#[test]
+fn the_layout_returns_after_every_fight_of_a_long_stream() {
+    let mut fake = DropFake::new(0);
+    for fight in 0..5 {
+        let start = 1 + fight * 600;
+        fake.answers = 3;
+        fake.answer_at = Some(start);
+        fake.run(start..start + 600);
+        assert!(
+            fake.layouts.last() > fake.switched_on.last(),
+            "fight {fight}: {:?} after {:?}",
+            fake.layouts,
+            fake.switched_on
+        );
+        assert!(!fake.drops.holding());
+    }
+}
+
+#[test]
+fn a_refused_layout_is_tried_again_shortly_but_not_forever() {
+    // The third drop is at 5 s: 1, 2, and 3 with its wait of 2 s.
+    let mut fake = DropFake::new(3);
+    fake.refuses = 2;
+    fake.run(0..600);
+    assert_eq!(fake.switched_on, [1, 2, 5]);
+    assert_eq!(fake.refused, [20, 22]);
+    assert_eq!(fake.layouts, [1, 2, 24]);
+
+    let mut fake = DropFake::new(3);
+    fake.refuses = usize::MAX;
+    fake.run(0..3600);
+    assert_eq!(fake.refused, [20, 22, 24, 26]);
+    assert!(!fake.drops.placing());
+}
+
+#[test]
+fn a_reconnect_excuses_drops_only_briefly_while_the_monitors_are_left_alone() {
+    use std::time::Duration;
+    let start = std::time::Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let mut usual = DropWatch::default();
+    usual.excuse_return(at(0));
+    for s in 0..30 {
+        assert_eq!(usual.dropped(at(s), false), DropAction::LayOut);
+    }
+    let mut held = DropWatch::default();
+    for s in 0..3 {
+        held.dropped(at(s), false);
+    }
+    assert!(held.holding());
+    held.excuse_return(at(10));
+    assert_eq!(held.dropped(at(14), false), DropAction::LayOut);
+    assert_eq!(held.dropped(at(15), false), DropAction::LeaveAlone);
+    // Once all is calm, a return is as any other.
+    held.excuse_return(at(100));
+    assert_eq!(held.dropped(at(129), false), DropAction::LayOut);
 }
 
 #[test]

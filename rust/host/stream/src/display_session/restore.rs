@@ -137,6 +137,7 @@ impl Prepared {
     }
 
     pub(super) fn feed(&mut self, active: bool) -> Result<()> {
+        self.follow_drops();
         if !active {
             self.display.as_mut().map_or(Ok(()), Guard::keep_alive)?;
             return match self.machine.paused_tick() {
@@ -162,9 +163,7 @@ impl Prepared {
             #[cfg(windows)]
             self.mode_report.swap_chain(display.swap_chain());
             self.revision = self.revision.wrapping_add(1);
-            self.machine.begin_recovery(std::time::Instant::now());
-            self.machine.recovery.live_layout = keep_layout;
-            self.note_drop(keep_layout);
+            self.begin_display_recovery(keep_layout);
         }
         if let Some(retained) = &self._retained {
             let (output, generation) = retained.capture_target();
@@ -177,7 +176,6 @@ impl Prepared {
             }
         }
         if keep_layout {
-            self.tell_switch_on_wait();
             self.keep_layout(true)?;
         }
         if self.machine.recovery.due(std::time::Instant::now()) {
@@ -201,24 +199,23 @@ impl Prepared {
             self.place_after_drops();
         } else {
             let now = std::time::Instant::now();
-            self.machine.display_drops.excuse(now, LayoutWatch::EXCUSE);
+            self.machine.display_drops.excuse_return(now);
         }
         Ok(())
     }
 
-    /// The recovery that just began: whether something switched the stream's display off, and
-    /// so often that the monitors are left alone from now on.
-    fn note_drop(&mut self, live: bool) {
+    /// Recover the stream's display: whether something switched it off, and so often that the
+    /// monitors are left alone from now on.
+    fn begin_display_recovery(&mut self, live: bool) {
+        let now = std::time::Instant::now();
         #[cfg(windows)]
-        if let Some(arrived) = self.display.as_mut().and_then(Guard::take_drop) {
-            let now = std::time::Instant::now();
-            if butterpollo_win_io::input::secure_desktop_shown() {
-                self.machine.display_drops.excuse(now, LayoutWatch::EXCUSE);
-            }
-            self.machine.note_drop(live, arrived, now);
-        }
+        let drop = self.display.as_mut().and_then(Guard::take_drop);
         #[cfg(not(windows))]
-        let _ = live;
+        let drop = None;
+        if drop.is_some() && butterpollo_win_io::input::secure_desktop_shown() {
+            self.machine.display_drops.excuse(now, LayoutWatch::EXCUSE);
+        }
+        self.machine.begin_display_recovery(live, drop, now);
     }
 
     /// Something keeps switching the stream's display off. Every monitor that is on stays on for
@@ -240,8 +237,9 @@ impl Prepared {
         self.mode_report.switched_off(exclusive);
     }
 
-    /// Tell the display how long to stay off the next time something switches it off.
-    fn tell_switch_on_wait(&mut self) {
+    /// Tell the display how long to stay off the next time something switches it off, and take
+    /// the notice off the card once all is as usual again. Also while the stream is paused.
+    fn follow_drops(&mut self) {
         #[cfg(windows)]
         if let Some(display) = &self.display
             && let Some(wait) = self
@@ -250,6 +248,9 @@ impl Prepared {
                 .new_delay(std::time::Instant::now())
         {
             display.wait_before_switch_on(wait);
+        }
+        if !self.machine.display_drops.holding() {
+            self.mode_report.stays_on();
         }
     }
 
@@ -269,9 +270,33 @@ impl Prepared {
                 !display.switched_off() && !butterpollo_win_io::input::secure_desktop_shown();
             if self._arrangement.is_some() && drops.place_due(now, ready) {
                 tracing::info!(output = %self.output, "the stream's display stayed on; laying the displays out again");
-                if let Err(error) = self.lay_out_again() {
-                    tracing::warn!(error = %format!("{error:#}"), "the displays could not be laid out again");
-                }
+                self.place_again(now, Self::lay_out_again, |prepared| {
+                    if let Some(display) = &prepared.display {
+                        display.apply_stream_mode("after the display stayed on");
+                    }
+                    prepared.mode_report.publish(applied_mode(&prepared.output));
+                });
+            }
+        }
+    }
+
+    /// One go at putting the layout back. Windows recalls a mode with a layout, so the stream's
+    /// comes after it; a layout it refused is tried again shortly.
+    #[cfg(any(windows, test))]
+    pub(super) fn place_again(
+        &mut self,
+        now: std::time::Instant,
+        lay_out: impl FnOnce(&mut Self) -> Result<()>,
+        apply_mode: impl FnOnce(&mut Self),
+    ) {
+        match lay_out(self) {
+            Ok(()) => {
+                self.machine.recovery.leave_alone = false;
+                apply_mode(self);
+            }
+            Err(error) => {
+                let retry = self.machine.display_drops.refused(now);
+                tracing::warn!(error = %format!("{error:#}"), retry, "the displays could not be laid out again");
             }
         }
     }

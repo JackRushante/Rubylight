@@ -780,8 +780,7 @@ fn drops_during_the_lock_screen_a_resume_or_an_own_change_are_laid_out_as_ever()
     let start = Instant::now();
     let at = |s: u64| start + Duration::from_secs(s);
     let drop_at = |machine: &mut DisplaySessionMachine, live, now| {
-        machine.begin_recovery(now);
-        machine.note_drop(live, false, now);
+        machine.begin_display_recovery(live, Some(false), now);
         machine.recovery.leave_alone
     };
     type Reason = fn(&mut DisplaySessionMachine, Instant);
@@ -800,7 +799,7 @@ fn drops_during_the_lock_screen_a_resume_or_an_own_change_are_laid_out_as_ever()
         |machine, now| machine.notice_resume(1, now),
         |machine, now| machine.own_display_change(now),
         // The stream itself comes back from a pause.
-        |machine, now| machine.note_drop(false, false, now),
+        |machine, now| machine.begin_display_recovery(false, None, now),
     ];
     for (i, reason) in reasons.into_iter().enumerate() {
         let mut machine = DisplaySessionMachine::launch(start, 0, 0, false, false);
@@ -816,12 +815,33 @@ fn drops_during_the_lock_screen_a_resume_or_an_own_change_are_laid_out_as_ever()
         let calm: Vec<_> = (60..64).map(|s| drop_at(&mut calm, true, at(s))).collect();
         assert_eq!(calm, [false, false, true, true]);
     }
-    // A new recovery starts without what the last one decided.
+}
+
+#[test]
+fn a_late_hdr_restore_keeps_what_the_drop_before_it_decided() {
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
     let mut machine = DisplaySessionMachine::launch(start, 0, 0, false, false);
-    for s in 0..3 {
-        drop_at(&mut machine, true, at(s));
+    for s in 0..2 {
+        machine.begin_display_recovery(true, Some(false), at(s));
+        machine.begin_display_recovery(true, None, at(s));
+        assert!(!machine.recovery.leave_alone, "an ordinary recovery");
+    }
+    machine.begin_display_recovery(true, Some(false), at(2));
+    assert!(machine.recovery.leave_alone);
+    machine.finish_recovery();
+    // The display's HDR came back a heartbeat later: a recovery without another drop.
+    machine.begin_display_recovery(true, None, at(3));
+    assert!(machine.recovery.leave_alone);
+    // Once the display stayed on for long enough, any recovery lays the displays out.
+    machine.display_drops.new_delay(at(2) + DropWatch::CALM);
+    machine.begin_display_recovery(true, None, at(63));
+    assert!(!machine.recovery.leave_alone);
+    // So does a resume, for the stream that returns.
+    for s in 100..103 {
+        machine.begin_display_recovery(true, Some(false), at(s));
     }
     assert!(machine.recovery.leave_alone);
-    machine.begin_recovery(at(4));
+    machine.begin_display_recovery(false, None, at(104));
     assert!(!machine.recovery.leave_alone);
 }

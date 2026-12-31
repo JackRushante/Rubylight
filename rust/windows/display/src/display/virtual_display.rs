@@ -37,7 +37,7 @@ pub use swap_chain::{
 };
 
 mod driver;
-mod drops;
+pub(super) mod drops;
 mod lease;
 mod own_desktop;
 mod presence;
@@ -725,7 +725,7 @@ impl VirtualDisplay {
                 self.drops.switched_on();
                 let physical_on = shown.map(|(physical, _)| physical);
                 let virtual_on = shown.map(|(_, other)| other);
-                tracing::info!(drop = self.drops.count, ?physical_on, ?virtual_on, waited = ?self.drops.wait, monitor_arrived = self.drops.arrived, "the stream's display was switched off");
+                tracing::info!(drop = self.drops.count, ?physical_on, ?virtual_on, waited = ?self.drops.wait(), monitor_arrived = self.drops.arrived, "the stream's display was switched off");
                 self.refresh_name()?;
                 tracing::info!(output=%self.name, ?active, ?connected, "owned virtual display reactivated");
                 return Ok(());

@@ -43,6 +43,8 @@ pub struct Guard {
     hdr: Option<bool>,
     /// The drops of the display this guard already told ([`Self::take_drop`]).
     drops_told: u64,
+    /// How long this guard's stream wants the display left off after the next one.
+    switch_on_wait: crate::display::virtual_display::drops::Wait,
     /// A recovered display's HDR and mode still to be restored.
     pub(super) restore_pending: bool,
 }
@@ -208,6 +210,7 @@ impl Guard {
         let effective_hdr = (!attached_existing).then_some(hdr).flatten();
         let mut guard = Self {
             output: chosen.display_name.clone(),
+            switch_on_wait: Default::default(),
             drops_told: virtual_display
                 .as_ref()
                 .map_or(0, |v| crate::lock_unpoisoned(v).drops.count),
@@ -890,10 +893,13 @@ impl Guard {
         let count = display.drops.count;
         (std::mem::replace(&mut self.drops_told, count) != count).then_some(display.drops.arrived)
     }
-    /// Leave the display off for this long when it is switched off again.
+    /// Leave the display off for this long when it is switched off again. Another stream on it
+    /// can ask for longer; this guard's wish ends with it.
     pub fn wait_before_switch_on(&self, wait: std::time::Duration) {
         if let Some(display) = &self.virtual_display {
-            crate::lock_unpoisoned(display).drops.wait = wait;
+            crate::lock_unpoisoned(display)
+                .drops
+                .tell(&self.switch_on_wait, wait);
         }
     }
     /// Whether the display was found switched off, and is not on again yet.
@@ -963,8 +969,10 @@ impl Guard {
         if let Some(display) = &self.virtual_display {
             let mut display = crate::lock_unpoisoned(display);
             // A resume needs the display now, however often it was switched off.
-            display.drops.wait = std::time::Duration::ZERO;
-            display.maintain(true, checked)?;
+            display.drops.at_once = true;
+            let maintained = display.maintain(true, checked);
+            display.drops.at_once = false;
+            maintained?;
         }
         self.feed()
     }
@@ -1703,6 +1711,7 @@ mod tests {
             identity: id.into(),
             generation: 0,
             drops_told: 0,
+            switch_on_wait: Default::default(),
             hdr: None,
             restore_pending: false,
         };

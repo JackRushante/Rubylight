@@ -455,6 +455,51 @@ fn a_display_something_keeps_switching_off_says_so_on_the_card() {
 }
 
 #[test]
+fn the_notice_of_a_display_that_keeps_dropping_goes_unless_monitors_were_left_on() {
+    for (exclusive, after) in [(false, &[][..]), (true, &["display_switched_off"][..])] {
+        let warnings = Arc::new(Warnings::default());
+        let report = ModeReport::new(warnings.clone(), (None, None, None), 60_000);
+        report.switched_off(exclusive);
+        assert_eq!(codes(&warnings), ["display_switched_off"]);
+        report.stays_on();
+        assert_eq!(codes(&warnings), after);
+    }
+}
+
+#[test]
+fn a_layout_put_back_after_drops_sets_the_mode_and_a_refused_one_is_tried_again() {
+    use butterpollo_media_policy::display_policy::DropWatch;
+    let fixture = crate::state::test_support::Fixture::new();
+    let mut prepared = test_prepared(&fixture.host);
+    let start = std::time::Instant::now();
+    for s in 0..3 {
+        let now = start + Duration::from_secs(s);
+        prepared
+            .machine
+            .begin_display_recovery(true, Some(false), now);
+    }
+    assert!(prepared.machine.recovery.leave_alone);
+    let due = start + Duration::from_secs(2) + DropWatch::PLACE_AFTER;
+    assert!(prepared.machine.display_drops.place_due(due, true));
+    prepared.place_again(
+        due,
+        |_| anyhow::bail!("refused"),
+        |_| panic!("the mode has no layout to follow"),
+    );
+    assert!(prepared.machine.recovery.leave_alone);
+    let drops = &mut prepared.machine.display_drops;
+    assert!(!drops.place_due(due + Duration::from_secs(1), true));
+    let retry = due + DropWatch::RETRY;
+    assert!(drops.place_due(retry, true));
+    let mut applied = false;
+    prepared.place_again(retry, |_| Ok(()), |_| applied = true);
+    assert!(applied);
+    // The layout is back: a later recovery without a drop does all of it.
+    assert!(!prepared.machine.recovery.leave_alone);
+    assert!(!prepared.machine.display_drops.placing());
+}
+
+#[test]
 fn a_repair_that_failed_says_so_on_the_card_of_the_launch_in_progress() {
     let first = Arc::new(Warnings::default());
     let report = ModeReport::new(first.clone(), (None, None, None), 60_000);

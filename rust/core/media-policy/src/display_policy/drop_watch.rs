@@ -15,9 +15,9 @@ pub enum DropAction {
 /// Counts the drops of a stream's virtual display (issue #482). The first [`Self::FREE`] within
 /// [`Self::WINDOW`] are recovered at once with the full layout. From the next one on the display
 /// is only switched on again, each time after a longer wait ([`Self::DELAYS`]). Once it has
-/// stayed on for [`Self::PLACE_AFTER`] the layout is put back, at most [`Self::PLACEMENTS`] times
-/// for the stream, so an answer to that layout cannot start the rounds for good. After
-/// [`Self::CALM`] without a drop, the next one counts as a first again. What the user, the lock
+/// stayed on for [`Self::PLACE_AFTER`] the layout is put back, at most [`Self::PLACEMENTS`] times,
+/// so an answer to that layout cannot start the rounds for good. After [`Self::CALM`] without a
+/// drop or such a layout, all counts start again. What the user, the lock
 /// screen, a resume or the host itself did to the displays is no such drop ([`Self::excuse`]).
 #[derive(Debug, Default)]
 pub struct DropWatch {
@@ -25,10 +25,13 @@ pub struct DropWatch {
     drops: Vec<Instant>,
     /// Drops since the display is only switched on again; 0 while all is as usual.
     held: usize,
+    /// The last drop that counted, or the last time the layout was put back after one.
     last: Option<Instant>,
     excused_until: Option<Instant>,
     place_at: Option<Instant>,
     placements: usize,
+    /// Layouts Windows refused since the counts last started.
+    refusals: usize,
     /// The wait the display was last told to keep.
     told: Duration,
 }
@@ -45,6 +48,10 @@ impl DropWatch {
     ];
     pub const PLACE_AFTER: Duration = Duration::from_secs(15);
     pub const PLACEMENTS: usize = 2;
+    /// A layout Windows refused changed nothing the other program could answer: it is tried
+    /// again this much later, and this often, before the display stays where it is.
+    pub const RETRY: Duration = Duration::from_secs(2);
+    pub const RETRIES: usize = 3;
     pub const CALM: Duration = Duration::from_secs(60);
     /// How long a change the host made to the displays itself explains a drop.
     pub const OWN_CHANGE: Duration = Duration::from_secs(5);
@@ -53,6 +60,18 @@ impl DropWatch {
     pub fn excuse(&mut self, now: Instant, time: Duration) {
         let until = now + time;
         self.excused_until = Some(self.excused_until.map_or(until, |last| last.max(until)));
+    }
+
+    /// The stream comes back, which switches displays on its own. Not for as long while the
+    /// display is only switched on again: reconnecting must not bring the rounds back.
+    pub fn excuse_return(&mut self, now: Instant) {
+        self.settle(now);
+        let time = if self.holding() {
+            Self::OWN_CHANGE
+        } else {
+            super::LayoutWatch::EXCUSE
+        };
+        self.excuse(now, time);
     }
 
     fn excused(&self, now: Instant) -> bool {
@@ -90,6 +109,8 @@ impl DropWatch {
             self.drops.clear();
             self.held = 0;
             self.last = None;
+            self.placements = 0;
+            self.refusals = 0;
         }
     }
 
@@ -123,7 +144,20 @@ impl DropWatch {
         }
         self.place_at = None;
         self.placements += 1;
+        self.last = Some(now);
         true
+    }
+
+    /// Windows refused the layout [`Self::place_due`] asked for: the attempt does not count, and
+    /// whether it is made again.
+    pub fn refused(&mut self, now: Instant) -> bool {
+        self.placements = self.placements.saturating_sub(1);
+        self.refusals += 1;
+        let again = self.refusals <= Self::RETRIES;
+        if again {
+            self.place_at = Some(now + Self::RETRY);
+        }
+        again
     }
 
     /// Whether the layout is still to be put back, so nothing else needs to do it meanwhile.

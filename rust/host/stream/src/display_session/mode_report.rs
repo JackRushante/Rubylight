@@ -257,6 +257,15 @@ impl ModeReport {
         state.switched_off = Some(exclusive);
         state.report();
     }
+    /// The stream's display stays on again. Monitors that were left on stay on until the stream
+    /// ends, and so does the notice that says it.
+    pub(super) fn stays_on(&self) {
+        let mut state = self.0.lock().unwrap();
+        if state.switched_off == Some(false) {
+            state.switched_off = None;
+            state.report();
+        }
+    }
     /// The stream's virtual display takes no other refresh than this one here.
     #[cfg(target_os = "linux")]
     pub(super) fn one_rate(self, rate: Option<u32>) -> Self {
