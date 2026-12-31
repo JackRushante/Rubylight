@@ -199,6 +199,7 @@ jobs:
           gh run download "$GITHUB_RUN_ID" -n rubylight-linux-x86_64 -D linux
           test -s linux/rubylight-decky.zip
           for format in deb rpm pkg.tar.zst; do test -f "linux/rubylight-$VERSION-linux-x86_64.$format"; done
+          test -s linux/rubylight-vdisplay-dkms_*_all.deb
           if ! command -v bsdtar >/dev/null; then
             apt="-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o DPkg::Lock::Timeout=300"
             sudo apt-get $apt update -q

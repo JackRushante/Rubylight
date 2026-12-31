@@ -13,7 +13,7 @@ as monitors. The host can capture the buffers committed to each one. The
 | `kernel/rubylight-vdisplay/include/uapi/rubylight_vdisplay.h` | The interface, and its reference |
 | `rust/linux/vdisplay/` | Safe Rust API, EDID builder, and a fake driver for tests without a kernel |
 | `kernel/tests/` | Tests and a benchmark that talk to the raw interface |
-| `packaging/dkms/` | The Arch/CachyOS package |
+| `packaging/dkms/` | The packages for Debian and Ubuntu, and for Arch and CachyOS |
 
 ## Why a new driver
 
@@ -172,10 +172,16 @@ the machine (`uaccess`) and the group `rubylight`. Nobody else can open it.
 
 ## Kernels
 
-Built and tested on 6.18 (LTS) and 7.3. `Kbuild` looks the interfaces up in the headers instead
-of guessing from the version number. What changed between the two:
+Tested on 6.18 (LTS) and 7.3. It also builds for Ubuntu 24.04's 6.8 and newer kernels, Debian 13's
+6.12, and 7.4. `Kbuild` looks the interfaces up in the headers instead of guessing from the version
+number. What differs:
 
-- `struct drm_atomic_state` is `struct drm_atomic_commit`, and its functions with it.
+- `struct drm_atomic_state` became `struct drm_atomic_commit`, and its functions with it.
+- 7.4 creates the first state of planes and CRTCs with functions of their own instead of a reset.
+- Before 6.17, DRM looks up a framebuffer's format itself instead of handing it over.
+- Before 6.16, the functions that map a buffer have other names, and DRM doesn't tell whether a
+  DMA-BUF is the device's own: its owner and its object do.
+- Before 6.14, a driver has a date, and DRM warns if it is missing.
 
 A module has to be built with its kernel's compiler; the Makefile picks clang for
 CachyOS's kernels.

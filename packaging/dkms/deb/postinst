@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+	getent group rubylight >/dev/null || groupadd --system rubylight
+	udevadm control --reload 2>/dev/null || true
+	/usr/lib/rubylight-vdisplay/build
+	kernel=$(uname -r)
+	if [ ! -d "/lib/modules/$kernel/build/include" ]; then
+		echo "No headers for the running kernel $kernel. The virtual display driver is built as soon as they are installed: sudo apt install linux-headers-$kernel"
+	elif [ -d /sys/module/rubylight_vdisplay ]; then
+		echo "Restart to use the new virtual display driver."
+	elif [ -d "/var/lib/dkms/rubylight-vdisplay/@VERSION@/$kernel" ]; then
+		echo "Load the virtual display driver with 'sudo modprobe rubylight_vdisplay', or restart."
+	fi
+fi
