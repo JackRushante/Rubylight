@@ -43,8 +43,10 @@ files >/tmp/before
 apt-get install -y -q --no-install-recommends "$package"
 built install
 getent group rubylight >/dev/null || fail "no group"
-dpkg -i "$package"
+dpkg -i "$package" | tee /tmp/upgrade
 built upgrade
+# The container's running kernel is never one of its own, as after headers that came with a newer one.
+grep -q "a kernel that is not running yet. Restart to use it" /tmp/upgrade || fail "nothing says to restart"
 
 # A kernel it doesn't compile for: its package's hook goes on, and so does an installation.
 source=(/usr/src/rubylight-vdisplay-*)

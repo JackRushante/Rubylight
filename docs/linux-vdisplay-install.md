@@ -45,7 +45,7 @@ sudo modprobe rubylight_vdisplay
 The module loads by itself at the next start. Check it:
 
 ```sh
-dkms status rubylight-vdisplay      # "installed" for each kernel
+sudo dkms status rubylight-vdisplay   # "installed" for each kernel
 ls -l /dev/rubylight-vdisplay
 ```
 
@@ -112,7 +112,7 @@ If the build log names the running kernel and reports a compiler error, opening
 the console also shows the kernel and log path. Check `uname -r` and install the
 matching headers first. Linux 7.4 needs package 1.0.0-2 or newer. Install the package
 again, then check
-`dkms status rubylight-vdisplay -k "$(uname -r)"` before loading the module.
+`sudo dkms status rubylight-vdisplay -k "$(uname -r)"` before loading the module.
 If the kernel was upgraded while the PC was running, boot that kernel first.
 
 ## Remove
@@ -156,5 +156,5 @@ echo rubylight-vdisplay | sudo tee /sys/bus/platform/drivers/rubylight-vdisplay/
 **`modprobe -r` says the module is in use.** A compositor has the device open. The `unbind`
 above works all the same; then log out.
 
-**Reporting a problem.** Send `dkms status`, `uname -r`, and
+**Reporting a problem.** Send `sudo dkms status`, `uname -r`, and
 `journalctl -k -b | grep -i -e rubylight -e drm`.
