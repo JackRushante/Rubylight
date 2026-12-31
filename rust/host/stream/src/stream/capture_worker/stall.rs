@@ -122,12 +122,17 @@ impl PhysicalWgcStall {
 pub(super) struct QuietAfterChange {
     until: Option<Instant>,
     tries: u8,
+    /// The last look, and since when the looks have come one after another.
+    looked: Option<(Instant, Instant)>,
 }
 
 impl QuietAfterChange {
     const WINDOW: Duration = Duration::from_secs(5);
     const QUIET: Duration = Duration::from_millis(500);
     const TRIES: u8 = 2;
+    /// The worker itself was held up between two looks further apart than this. Windows does that
+    /// for about a second after a monitor left, and the capture was not quiet: nobody asked it.
+    const HELD_UP: Duration = Duration::from_millis(100);
 
     /// The capture opened again because of its display.
     pub(super) fn changed(&mut self, now: Instant) {
@@ -137,6 +142,12 @@ impl QuietAfterChange {
 
     /// Whether to open the capture once more, `idle` after its last picture.
     pub(super) fn open_again(&mut self, idle: Duration, backend: &str, now: Instant) -> bool {
+        let since = match self.looked {
+            Some((last, since)) if now.saturating_duration_since(last) <= Self::HELD_UP => since,
+            _ => now,
+        };
+        self.looked = Some((now, since));
+        let idle = idle.min(now.saturating_duration_since(since));
         let due = !cfg!(all(target_os = "linux", not(test)))
             && backend == "wgc"
             && idle >= Self::QUIET
