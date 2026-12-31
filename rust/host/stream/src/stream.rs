@@ -366,7 +366,7 @@ fn ping_session(
     peer: SocketAddr,
     is_audio: bool,
 ) -> Option<PingTarget> {
-    let ip = peer.ip().to_canonical();
+    let ip = crate::network::media_client(peer);
     let from_ip = |s: &&Arc<Session>| s.client_ip() == ip;
     let only_one_active = sessions.active.values().filter(from_ip).count() == 1;
     if let Some(s) = sessions.active.values().filter(from_ip).find(|s| {
