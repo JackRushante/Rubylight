@@ -9,7 +9,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/dma-buf.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -19,11 +21,11 @@
 #include <spa/buffer/meta.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/utils/result.h>
+#include "picture.h"
 #include "timeline.h"
 #include "cursor.h"
 #include <drm_fourcc.h>
 
-#define PLANES 4
 #define MODIFIERS 256
 /* SPA_VIDEO_TRANSFER_SMPTE2084 in the wire ABI. Older development headers omit its name. */
 #define TRANSFER_PQ 14
@@ -38,15 +40,6 @@ struct memory {
 	void *map;
 	size_t length;
 	uint64_t id;
-};
-struct rl_cast_picture {
-	uint32_t width, height, fourcc, dmabuf, planes, bytes_length;
-	int32_t fds[PLANES];
-	uint32_t offsets[PLANES], strides[PLANES];
-	uint64_t modifier, id, presented_ns;
-	const uint8_t *bytes;
-	struct pw_buffer *buffer;
-	struct memory *memory;
 };
 struct rl_cast {
 	struct pw_thread_loop *loop;
@@ -685,10 +678,47 @@ int rl_cast_acquire(const struct rl_cast_picture *p)
 	return 0;
 #endif
 }
+// Whether this producer drops a picture when a pointer that moved took its last buffer.
+bool rl_cast_drops(const struct rl_cast *c) { return c->skip_unchanged && c->metadata; }
+int rl_cast_implicit_fence(const struct rl_cast_picture *p)
+{
+	struct dma_buf_export_sync_file out = { .flags = DMA_BUF_SYNC_READ, .fd = -1 };
+	return ioctl(p->fds[0], DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &out) ? -errno : out.fd;
+}
+// A fence of its own for the picture's drawing, or a negative error.
+int rl_cast_fence(const struct rl_cast_picture *p)
+{
+#ifdef RL_TIMELINE
+	if (p->memory->sync.drm >= 0) return drawn_fence(&p->memory->sync);
+#endif
+	return rl_cast_implicit_fence(p);
+}
+// Gives the picture's buffer back already, for the time after `read` has signalled. False when the
+// producer cannot be told: then the picture has to stay until it has.
+bool rl_cast_read_until(struct rl_cast *c, struct rl_cast_picture *p, int read)
+{
+	bool told = true;
+	if (!c) return true;
+	pw_thread_loop_lock(c->loop);
+	if (atomic_load(&p->memory->owners) > 1) {
+#ifdef RL_TIMELINE
+		if (p->memory->sync.drm >= 0) told = release_after(&p->memory->sync, p->buffer->buffer, read);
+		else
+#endif
+		told = !ioctl(p->fds[0], DMA_BUF_IOCTL_IMPORT_SYNC_FILE,
+			&(struct dma_buf_import_sync_file){ .flags = DMA_BUF_SYNC_READ, .fd = read });
+		if (told) {
+			pw_stream_queue_buffer(c->stream, p->buffer);
+			p->buffer = NULL;
+		}
+	}
+	pw_thread_loop_unlock(c->loop);
+	return told;
+}
 // Gives a picture back. `c` is NULL once the cast is closed.
 void rl_cast_release(struct rl_cast *c, struct rl_cast_picture *p)
 {
-	if (c) {
+	if (c && p->buffer) {
 		pw_thread_loop_lock(c->loop);
 		// The stream may have dropped the buffer meanwhile; then only this picture owns the memory.
 		if (atomic_load(&p->memory->owners) > 1) give_back(c, p->buffer);

@@ -7,11 +7,6 @@
 #include <stdbool.h>
 #include <time.h>
 
-/* A producer that marks a release as unscheduled can take back a buffer nobody read. KWin never
- * sets the mark, and does not draw into a buffer again whose release point stays open: after three
- * such pictures its cast stood still. */
-bool rl_cast_signals(bool read, bool unscheduled) { return read || !unscheduled; }
-
 #if defined(SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE) && defined(DRM_CAP_SYNCOBJ_TIMELINE)
 #define RL_TIMELINE
 struct timeline {
@@ -65,6 +60,29 @@ static int wait_timeline(struct timeline *t)
 	t->read = true;
 	return 1;
 }
+/* The acquire point as a fence that Vulkan takes. */
+static int drawn_fence(struct timeline *t)
+{
+	uint32_t one;
+	int fd = -1;
+	if (drmSyncobjCreate(t->drm, 0, &one)) return -errno;
+	int result = drmSyncobjTransfer(t->drm, one, 0, t->acquire, t->point, 0);
+	if (!result) result = drmSyncobjExportSyncFile(t->drm, one, &fd);
+	drmSyncobjDestroy(t->drm, one);
+	return result ? result < 0 ? result : -EIO : fd;
+}
+/* The buffer is released once `fence` has signalled, which the producer may wait for on the GPU. */
+static bool release_after(struct timeline *t, struct spa_buffer *b, int fence)
+{
+	struct spa_meta_sync_timeline *meta = points(b);
+	uint32_t one;
+	if (!meta || drmSyncobjCreate(t->drm, 0, &one)) return false;
+	const bool done = !drmSyncobjImportSyncFile(t->drm, one, fence) &&
+		!drmSyncobjTransfer(t->drm, t->release, meta->release_point, one, 0, 0);
+	drmSyncobjDestroy(t->drm, one);
+	if (done) meta->flags &= ~SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE;
+	return done;
+}
 /* Nobody reads the buffer any more. */
 static bool release_timeline(struct timeline *t, struct spa_buffer *b)
 {
@@ -73,7 +91,10 @@ static bool release_timeline(struct timeline *t, struct spa_buffer *b)
 	if (t->drm < 0) return true;
 	struct spa_meta_sync_timeline *meta = points(b);
 	if (!meta) return !read;
-	if (!rl_cast_signals(read, meta->flags & SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE)) return true;
+	/* A producer that marks a release as unscheduled can take back a buffer nobody read. KWin never
+	 * sets the mark, and does not draw into a buffer again whose release point stays open: after three
+	 * such pictures its cast stood still. */
+	if (!read && meta->flags & SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE) return true;
 	if (drmSyncobjTimelineSignal(t->drm, &t->release, &meta->release_point, 1)) return false;
 	meta->flags &= ~SPA_META_SYNC_TIMELINE_UNSCHEDULED_RELEASE;
 	return true;
