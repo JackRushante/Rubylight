@@ -64,6 +64,7 @@ impl Session {
             if failed {
                 return;
             }
+            let _priority = super::Priority::input();
             if let Err(error) = state.run(slot) {
                 slot.fail(error);
             }

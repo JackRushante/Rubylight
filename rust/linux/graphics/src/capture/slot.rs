@@ -81,7 +81,9 @@ pub(super) struct Runner {
     thread: Option<JoinHandle<()>>,
 }
 impl Runner {
-    /// Starts `run` and waits for its word that the capture is open.
+    /// Starts `run` and waits for its word that the capture is open. Its thread is an ordinary one
+    /// until `run` raises it: a graphics driver that starts or compiles must not do so on a
+    /// realtime thread, for which the kernel ends the process (#485).
     pub fn start<T: Send + 'static>(
         name: &str,
         run: impl FnOnce(&Slot, mpsc::SyncSender<Result<T>>) + Send + 'static,
@@ -103,10 +105,7 @@ impl Runner {
         let shared = slot.clone();
         let thread = std::thread::Builder::new()
             .name(name.into())
-            .spawn(move || {
-                let _priority = super::Priority::input();
-                run(&shared, ready);
-            })?;
+            .spawn(move || run(&shared, ready))?;
         let runner = Self {
             slot,
             thread: Some(thread),
@@ -143,4 +142,15 @@ impl Drop for Runner {
             let _ = thread.join();
         }
     }
+}
+
+/// Where nothing grants realtime priority here, this shows nothing.
+#[test]
+fn a_capture_opens_on_an_ordinary_thread() {
+    let (_runner, policy) = Runner::start("test open", |_, ready| {
+        // SAFETY: only reads the calling thread's policy.
+        let _ = ready.send(Ok(unsafe { libc::sched_getscheduler(0) }));
+    })
+    .unwrap();
+    assert_eq!(policy & !libc::SCHED_RESET_ON_FORK, libc::SCHED_OTHER);
 }

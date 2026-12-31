@@ -33,6 +33,18 @@ pub(super) struct Source {
     pub(super) thread: Option<thread::JoinHandle<()>>,
 }
 
+/// What the player reads when a capture gave neither a picture nor a reason.
+fn start_error(error: std::sync::mpsc::RecvTimeoutError) -> anyhow::Error {
+    use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+    match error {
+        Timeout => anyhow::anyhow!(
+            "the picture did not arrive within {} seconds. Start the stream again; if it happens again, restart Rubylight on the PC",
+            CAPTURE_START_WAIT.as_secs()
+        ),
+        Disconnected => anyhow::anyhow!("the capture ended while it opened"),
+    }
+}
+
 pub(super) fn finish_worker(worker: thread::JoinHandle<()>, name: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !worker.is_finished() && Instant::now() < deadline {
@@ -1430,7 +1442,7 @@ impl Media {
         });
         if let Err(error) = started_rx
             .recv_timeout(CAPTURE_START_WAIT)
-            .map_err(anyhow::Error::from)
+            .map_err(start_error)
             .and_then(|res| res.map_err(|e| anyhow::anyhow!(e)))
         {
             drop(latest);

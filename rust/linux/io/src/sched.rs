@@ -1,5 +1,6 @@
 //! Thread priority: `SCHED_RR` where the process may, else through rtkit, else a lower nice value.
 mod recovery;
+mod watch;
 use std::sync::{
     LazyLock, Mutex, Once,
     atomic::{AtomicI32, Ordering},
@@ -159,6 +160,7 @@ fn raise(thread: i32, priority: i32) -> Option<usize> {
     let realtime = make_realtime(thread, priority);
     if realtime {
         recovery::arm(slot, priority);
+        watch::wake();
     } else {
         REALTIME[slot].store(0, Ordering::Release);
     }
@@ -326,6 +328,11 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    /// The signal puts every raised thread of the process back, so these tests take turns.
+    pub(super) fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
+    }
     fn policy() -> i32 {
         // SAFETY: 0 is the calling thread.
         unsafe { libc::sched_getscheduler(0) }
@@ -342,6 +349,7 @@ mod tests {
     /// Skips, saying so, where neither the kernel nor rtkit grants realtime priority.
     #[test]
     fn a_busy_realtime_thread_is_demoted_and_the_process_lives() {
+        let _turn = alone();
         // Twice: the kernel raises the soft limit each time, and the second overrun would kill
         // the process if the handler did not put it back.
         for _ in 0..2 {
@@ -376,6 +384,7 @@ mod tests {
     }
     #[test]
     fn a_sleeping_peer_recovers_only_once_after_an_overrun() {
+        let _turn = alone();
         let (ready, raised) = std::sync::mpsc::channel();
         let (end, wait) = std::sync::mpsc::channel::<()>();
         let peer = std::thread::spawn(move || {
@@ -409,6 +418,7 @@ mod tests {
     }
     #[test]
     fn a_thread_returns_to_normal_priority() {
+        let _turn = alone();
         std::thread::spawn(|| {
             drop(Raised::realtime(5));
             assert_eq!(policy() & !RESET_ON_FORK, libc::SCHED_OTHER);
@@ -418,6 +428,7 @@ mod tests {
     }
     #[test]
     fn a_library_thread_is_raised_and_put_back() {
+        let _turn = alone();
         let of = |thread: i32| {
             // SAFETY: only reads the policy of a thread of this process.
             unsafe { libc::sched_getscheduler(thread) & !RESET_ON_FORK }

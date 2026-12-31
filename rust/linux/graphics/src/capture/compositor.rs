@@ -109,6 +109,8 @@ impl Session {
                     return;
                 }
             };
+            // Not before the test of the route, which starts an encoder.
+            let _priority = super::Priority::input();
             while !slot.stopped() {
                 let cursor = wanted.load(Ordering::Acquire);
                 let refused = options.dmabuf.is_some() && device.through_memory();
